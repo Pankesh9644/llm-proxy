@@ -16,18 +16,28 @@ const asLimit = (v, fallback) => {
   return v != null && v !== "" && Number.isFinite(n) && n >= 0 ? Math.floor(n) : fallback;
 };
 
+// Users whose email is in the ADMIN_EMAILS secret (comma-separated) are admins.
+export function isAdminEmail(env, email) {
+  if (!email) return false;
+  const admins = String(env.ADMIN_EMAILS || "").toLowerCase().split(",").map((e) => e.trim()).filter(Boolean);
+  return admins.includes(String(email).toLowerCase());
+}
+
 export function defaultLimits(env) {
   return { tokens_day: asLimit(env.DEFAULT_DAILY_TOKENS, 200_000), rpm: asLimit(env.DEFAULT_RPM, 20) };
 }
 
-// { tokens_day, rpm, custom_tokens, custom_rpm } for a user row with token_limit / rpm_limit. 0 = no limit.
+// { tokens_day, rpm, custom_tokens, custom_rpm, admin } for a user row with email, token_limit, rpm_limit. 0 = no limit.
+// Admins have no account limits (like the master key).
 export function limitsFor(user, env) {
+  if (isAdminEmail(env, user.email)) return { tokens_day: 0, rpm: 0, custom_tokens: false, custom_rpm: false, admin: true };
   const d = defaultLimits(env);
   return {
     tokens_day: user.token_limit ?? d.tokens_day,
     rpm: user.rpm_limit ?? d.rpm,
     custom_tokens: user.token_limit != null,
     custom_rpm: user.rpm_limit != null,
+    admin: false,
   };
 }
 
@@ -44,7 +54,7 @@ export async function tokensToday(db, userId) {
 }
 
 // null = allowed (and counted); otherwise { log, message, code, headers } for a 429.
-// Checks the account's limits first, then the key's own (if the key has any).
+// Checks the account's limits first (none for admins), then the key's own (if the key has any).
 export async function checkLimits(env, who) {
   if (!who || who.user_id === 0 || !env.LOGS_DB) return null;
   const db = env.LOGS_DB;

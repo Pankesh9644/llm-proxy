@@ -235,7 +235,7 @@ export async function handleAccount(request, env, path) {
               (SELECT COALESCE(SUM(d.tokens_in + d.tokens_out), 0) FROM usage_daily d WHERE d.user_id = k.user_id AND d.key_id = k.id AND d.day = ?) AS tokens_today
          FROM api_keys k WHERE k.user_id = ? ORDER BY k.revoked_at IS NOT NULL, k.created_at DESC`,
     ).bind(dayOffset(0), user.id).all();
-    const row = await db.prepare("SELECT token_limit, rpm_limit FROM users WHERE id = ?").bind(user.id).first();
+    const row = await db.prepare("SELECT email, token_limit, rpm_limit FROM users WHERE id = ?").bind(user.id).first();
     const usage = await userUsage(db, user.id);
     const t = usage.days.find((d) => d.day === usage.today);
     const limits = { ...limitsFor(row || {}, env), tokens_today: t ? (t.tokens_in || 0) + (t.tokens_out || 0) : 0 };
@@ -317,6 +317,26 @@ export async function adminUsers(db) {
     ).bind(d30).all(),
   ]);
   return { today, users: users.results, owner, daily: daily.results };
+}
+
+// Admin: one user's API keys (newest first) with today's and 30 days' tokens.
+export async function adminKeys(db, userId) {
+  const { results } = await db.prepare(
+    `SELECT k.id, k.name, k.prefix, k.created_at, k.last_used, k.revoked_at, k.token_limit, k.rpm_limit,
+            COALESCE(SUM(CASE WHEN d.day = ?2 THEN d.tokens_in + d.tokens_out END), 0) AS tokens_today,
+            COALESCE(SUM(CASE WHEN d.day >= ?3 THEN d.tokens_in + d.tokens_out END), 0) AS tokens_30d,
+            COALESCE(SUM(CASE WHEN d.day >= ?3 THEN d.requests END), 0) AS requests_30d
+       FROM api_keys k LEFT JOIN usage_daily d ON d.user_id = k.user_id AND d.key_id = k.id
+      WHERE k.user_id = ?1 GROUP BY k.id ORDER BY k.revoked_at IS NOT NULL, k.created_at DESC`,
+  ).bind(userId, dayOffset(0), dayOffset(29)).all();
+  return results;
+}
+
+// Admin: revoke any user's key. Stops at once on this instance, on others within KEY_CACHE_MS.
+export async function adminRevokeKey(db, keyId) {
+  const res = await db.prepare("UPDATE api_keys SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL").bind(Date.now(), keyId).run();
+  KEY_CACHE.clear();
+  return res.meta.changes > 0;
 }
 
 // Admin: a user's own limits (null = default, 0 = no limit). Cached keys pick them up within KEY_CACHE_MS.

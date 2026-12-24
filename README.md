@@ -49,14 +49,14 @@ npx wrangler secret put ADMIN_EMAILS   # e.g. you@example.com,teammate@example.c
 
 - **Sign up and keys.** Users open the Worker's home page (`/`), create an account with email and password, and create API keys (`sk-llm-…`). A key is shown once; only its SHA-256 is stored. Users can revoke keys.
 - **Usage.** Each user sees their tokens and answered requests per day (last 30 days), per key and per provider.
-- **Admin.** `/admin` lists every user with tokens today, last 7 and 30 days and all time, keys and last use, and can set a user's limits and disable or re-enable a user. `/logs` shows who each request was for.
+- **Admin.** `/admin` lists every user with tokens today, last 7 and 30 days and all time, keys and last use, and can set a user's limits and disable or re-enable a user. Clicking a user's key count lists their keys (name, start of the key, usage, limits) with **Revoke**; a revoked key stops working within a minute, and the user can still create new keys unless you disable them. `/logs` shows who each request was for.
 - **Master key.** Still works on `/v1/*`; its usage appears as "Owner (master key)".
 - **Security.** Passwords are hashed with PBKDF2-SHA256 (100,000 iterations). Session cookies are `HttpOnly`, `Secure`, `SameSite=Lax`. State-changing calls must be JSON from the site's own origin. Sign-ups and failed log-ins are limited to 20 per IP per 15 minutes. A revoked key or disabled user stops working at once on the instance that handled it, and within a minute on others.
 - **Limits.** Every user gets a daily token limit (input + output, per UTC day) and a requests-per-minute limit, 200,000 tokens and 20 requests by default. See [Traffic limits](#traffic-limits). Usage is counted per UTC day and kept permanently; raw log lines are kept 3 days.
 
 ## Traffic limits
 
-Limits apply to `/v1/chat/completions` and `/v1/embeddings` for users' own keys (`sk-llm-…`). The master key is never limited.
+Limits apply to `/v1/chat/completions` and `/v1/embeddings` for users' own keys (`sk-llm-…`). The master key and admins (`ADMIN_EMAILS`) have no account limits; limits an admin sets on their own keys still apply.
 
 - **Defaults** are `DEFAULT_DAILY_TOKENS` and `DEFAULT_RPM` in `cloudflare-worker/wrangler.toml` (`0` = no limit). Change them and deploy.
 - **Per user:** on `/admin`, **Limits** next to a user sets their own values. Empty means the default and `0` means no limit. The change takes effect within a minute.

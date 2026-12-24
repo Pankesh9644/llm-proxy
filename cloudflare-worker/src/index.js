@@ -3,8 +3,8 @@ import DASHBOARD_HTML from "../../pages/dashboard.html";
 import FRIENDLY_JS from "../../pages/friendly.js"; // imported as text (see wrangler.toml)
 import NAV_JS from "../../pages/nav.js";
 import APP_HTML from "./app.html"; // sign-up / log-in / API keys / usage page for users
-import { handleAccount, lookupKey, usageStatements, adminUsers, setUserDisabled, setUserLimits, sameSite, sessionUser } from "./accounts.js";
-import { checkLimits, tickStatements, defaultLimits, parseLimit } from "./limits.js";
+import { handleAccount, lookupKey, usageStatements, adminUsers, adminKeys, adminRevokeKey, setUserDisabled, setUserLimits, sameSite, sessionUser } from "./accounts.js";
+import { checkLimits, tickStatements, defaultLimits, parseLimit, isAdminEmail } from "./limits.js";
 import { loadPool, poolStatements, handlePoolApi, adminPool, adminSetPaused } from "./pool.js";
 
 // OpenAI-compatible LLM proxy on Cloudflare Workers (free plan).
@@ -603,8 +603,7 @@ function logsAuthorized(request, env) {
 // ADMIN_EMAILS secret (comma-separated). Everyone else sees public pages only.
 async function viewer(request, env) {
   const user = env.LOGS_DB ? await sessionUser(request, env.LOGS_DB) : null;
-  const admins = String(env.ADMIN_EMAILS || "").toLowerCase().split(",").map((e) => e.trim()).filter(Boolean);
-  const admin = logsAuthorized(request, env) || Boolean(user && admins.includes(user.email.toLowerCase()));
+  const admin = logsAuthorized(request, env) || Boolean(user && isAdminEmail(env, user.email));
   return { user, admin };
 }
 
@@ -702,7 +701,19 @@ async function handleLogsApi(request, env, url, path) {
     ).bind(Math.trunc(off), Date.now() - 24 * 3600 * 1000).all();
     return json(200, { rows: results }, NO_STORE);
   }
-  if (path === "/logs/api/users" && request.method === "GET") return json(200, { ...(await adminUsers(env.LOGS_DB)), defaults: defaultLimits(env) }, NO_STORE);
+  if (path === "/logs/api/users" && request.method === "GET") {
+    const data = await adminUsers(env.LOGS_DB);
+    data.users = data.users.map((u) => ({ ...u, admin: isAdminEmail(env, u.email) }));
+    return json(200, { ...data, defaults: defaultLimits(env) }, NO_STORE);
+  }
+  const userKeys = path.match(/^\/logs\/api\/users\/(\d+)\/keys$/);
+  if (userKeys && request.method === "GET") return json(200, { keys: await adminKeys(env.LOGS_DB, Number(userKeys[1])) }, NO_STORE);
+  const revokeKey = path.match(/^\/logs\/api\/keys\/(\d+)\/revoke$/);
+  if (revokeKey && request.method === "POST") {
+    if (!sameSite(request)) return json(403, { error: "Cross-site request refused" });
+    const found = await adminRevokeKey(env.LOGS_DB, Number(revokeKey[1]));
+    return found ? json(200, { ok: true }, NO_STORE) : json(404, { error: "Key not found or already revoked" });
+  }
   if (path === "/logs/api/pool" && request.method === "GET") return json(200, await adminPool(env.LOGS_DB), NO_STORE);
   const poolToggle = path.match(/^\/logs\/api\/pool\/(\d+)$/);
   if (poolToggle && request.method === "POST") {

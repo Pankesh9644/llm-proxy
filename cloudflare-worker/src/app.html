@@ -412,6 +412,13 @@ function renderLimits(l) {
   $("lim-fill").style.width = pct + "%";
   $("lim-fill").classList.toggle("full", pct >= 100);
   $("lim-rpm-text").textContent = l.rpm ? `Up to ${fmtNum(l.rpm)} requests per minute` : "No per-minute limit";
+  if (l.admin) {
+    $("lim-tokens-text").textContent = `${fmtNum(l.tokens_today)} tokens used today · no limits (you are an admin)`;
+    $("lim-rpm-text").textContent = "";
+    $("lim-bar").hidden = true;
+    $("lim-note").textContent = "Admins have no account limits. Limits you set on your own keys still apply to those keys.";
+    return;
+  }
   $("lim-note").textContent = l.tokens_day && pct >= 100
     ? "You reached today's limit: requests are refused with a 429 error until 00:00 UTC."
     : "Over a limit, requests get a 429 error: the daily one resets at 00:00 UTC, the per-minute one after a few seconds. Need more? Ask the admin.";

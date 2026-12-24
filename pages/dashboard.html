@@ -77,6 +77,15 @@
   #users td.lim small { display: block; color: var(--muted); font-size: 11px; }
   #users td.over { color: var(--fail); font-weight: 600; }
   #users td .act { display: flex; gap: 6px; }
+  #users button.keys-btn { min-width: 44px; }
+  #users button.keys-btn[aria-expanded=true] { border-color: var(--text); }
+  #users tr.keys-row > td { background: var(--bg); padding: 10px 14px 14px; white-space: normal; }
+  #users table.sub { width: 100%; border-collapse: collapse; font-size: 13px; }
+  #users table.sub th, #users table.sub td { padding: 5px 8px; border-bottom: 1px solid var(--line); text-align: left; }
+  #users table.sub .num { text-align: right; }
+  #users table.sub tr.revoked td { color: var(--muted); }
+  #users .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+  #users .tag { font-size: 11px; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); margin-left: 6px; }
   #limits-dlg { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--text); padding: 18px 20px; max-width: 420px; }
   #limits-dlg::backdrop { background: rgba(0,0,0,.35); }
   #limits-dlg h3 { margin: 0 0 4px; font-size: 16px; }
@@ -336,6 +345,49 @@ function problems(rows) {
 }
 
 let usersData = null;
+const openKeys = new Set(); // user ids whose key list is open
+const keyLists = new Map(); // user id -> last loaded keys
+
+// A user's API keys under their row, with Revoke.
+function keysRow(u) {
+  const tr = el("tr", { class: "keys-row" });
+  const td = el("td", { colspan: 13 }, "Loading keys…");
+  tr.append(td);
+  // The table refreshes every few seconds: show the last list at once, then the fresh one.
+  if (keyLists.has(u.id)) renderKeyList(td, u, keyLists.get(u.id));
+  api(`/logs/api/users/${u.id}/keys`).then(({ keys }) => { keyLists.set(u.id, keys); renderKeyList(td, u, keys); })
+    .catch(() => { if (!keyLists.has(u.id)) td.textContent = "Could not load the keys."; });
+  return tr;
+}
+function renderKeyList(td, u, keys) {
+    td.replaceChildren();
+    if (!keys.length) { td.textContent = "No keys."; return; }
+    const t = el("table", { class: "sub" });
+    const head = el("tr");
+    for (const [h, num] of [["Key name"], ["Key"], ["Created"], ["Last used"], ["Tokens today", 1], ["Tokens 30 days", 1], ["Key limits"], [""]]) head.append(el("th", num ? { class: "num" } : {}, h));
+    t.append(head);
+    for (const k of keys) {
+      const r = el("tr", k.revoked_at ? { class: "revoked" } : {});
+      const lim = [k.token_limit && fmtNum(k.token_limit) + " tokens/day", k.rpm_limit && k.rpm_limit + "/min"].filter(Boolean).join(" · ") || "None";
+      r.append(el("td", {}, k.name + (k.revoked_at ? " (revoked " + fmtDay(k.revoked_at) + ")" : "")), el("td", { class: "mono" }, k.prefix + "…"),
+        el("td", {}, fmtDay(k.created_at)), el("td", {}, fmtAgo(k.last_used)), el("td", { class: "num" }, fmtNum(k.tokens_today)),
+        el("td", { class: "num" }, fmtNum(k.tokens_30d)), el("td", {}, k.revoked_at ? "—" : lim));
+      const act = el("td");
+      if (!k.revoked_at) {
+        const b = el("button", {}, "Revoke");
+        b.title = "Stop this key from working. The user can create a new one unless you disable them.";
+        b.onclick = async () => {
+          if (!confirm(`Revoke "${k.name}" (${k.prefix}…) of ${u.email}? Apps using it stop working within a minute. This can't be undone.`)) return;
+          const res = await fetch(`/logs/api/keys/${k.id}/revoke`, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: "{}" });
+          if (!res.ok) alert("Could not revoke the key (" + res.status + ")");
+          load();
+        };
+        act.append(b);
+      }
+      r.append(act); t.append(r);
+    }
+    td.append(t);
+}
 const fmtDay = (ts) => (ts ? new Date(ts).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "—");
 const fmtAgo = (ts) => {
   if (!ts) return "never";
@@ -349,7 +401,7 @@ function users(data) {
   $("users-sub").textContent = `${fmtNum(data.users.length)} signed up · ${fmtNum(active)} used it today · days are UTC`;
   const D = data.defaults || { tokens_day: 0, rpm: 0 };
   const limText = (n) => (n ? fmtNum(n) : "No limit");
-  $("limits-note").textContent = `Default limits for every user: ${D.tokens_day ? fmtNum(D.tokens_day) + " tokens a day" : "no daily token limit"}, ${D.rpm ? D.rpm + " requests a minute" : "no per-minute limit"}. A user over a limit gets a 429 error until it resets. Your master key is never limited.`;
+  $("limits-note").textContent = `Default limits for every user: ${D.tokens_day ? fmtNum(D.tokens_day) + " tokens a day" : "no daily token limit"}, ${D.rpm ? D.rpm + " requests a minute" : "no per-minute limit"}. A user over a limit gets a 429 error until it resets. Your master key and admins are never limited. Click a user's key count to see and revoke their keys.`;
   const q = $("user-q").value.trim().toLowerCase();
   const list = data.users.filter((u) => !q || (u.email + " " + (u.name || "")).toLowerCase().includes(q));
   const tb = document.querySelector("#users tbody");
@@ -358,22 +410,38 @@ function users(data) {
     const tr = el("tr", u.disabled ? { class: "off" } : {});
     const who = el("td", { class: "who" }, label);
     if (sub) who.append(el("small", {}, sub));
-    tr.append(who, el("td", {}, owner ? "—" : fmtDay(u.created_at)), el("td", { class: "num" }, owner ? "—" : fmtNum(u.keys)), el("td", {}, owner ? "—" : fmtAgo(u.last_used)));
-    const tl = owner ? 0 : u.token_limit ?? D.tokens_day, rl = owner ? 0 : u.rpm_limit ?? D.rpm;
+    if (u.admin) who.firstChild.after(el("span", { class: "tag" }, "admin"));
+    const keysCell = el("td", { class: "num" });
+    if (owner) keysCell.textContent = "—";
+    else {
+      const kb = el("button", { class: "keys-btn", "aria-expanded": String(openKeys.has(u.id)) }, fmtNum(u.keys) + (openKeys.has(u.id) ? " ▴" : " ▾"));
+      kb.title = "Show this user's API keys";
+      kb.onclick = () => { openKeys.has(u.id) ? openKeys.delete(u.id) : openKeys.add(u.id); users(usersData); };
+      keysCell.append(kb);
+    }
+    tr.append(who, el("td", {}, owner ? "—" : fmtDay(u.created_at)), keysCell, el("td", {}, owner ? "—" : fmtAgo(u.last_used)));
+    const free = owner || u.admin; // the master key and admins have no account limits
+    const tl = free ? 0 : u.token_limit ?? D.tokens_day, rl = free ? 0 : u.rpm_limit ?? D.rpm;
     const over = tl > 0 && (u.tokens_today || 0) >= tl;
     const todayCell = el("td", { class: "num" + (over ? " over" : "") }, fmtNum(u.tokens_today || 0));
     if (tl > 0) todayCell.title = `${Math.min(100, Math.round(((u.tokens_today || 0) / tl) * 100))}% of today's limit${over ? " (limit reached)" : ""}`;
-    const limCell = (n, custom) => { const c = el("td", { class: "num lim" }, owner ? "No limit" : limText(n)); if (!owner) c.append(el("small", {}, custom ? "custom" : "default")); return c; };
+    const limCell = (n, custom) => {
+      const c = el("td", { class: "num lim" }, free ? "No limit" : limText(n));
+      if (!owner) c.append(el("small", {}, u.admin ? "admin" : custom ? "custom" : "default"));
+      return c;
+    };
     tr.append(todayCell, limCell(tl, u.token_limit != null), limCell(rl, u.rpm_limit != null));
     for (const v of [u.tokens_7d, u.tokens_30d, u.requests_30d, u.failed_30d, u.tokens_total]) tr.append(el("td", { class: "num" }, fmtNum(v || 0)));
     const act = el("td");
     const box = el("div", { class: "act" });
     act.append(box);
-    if (!owner) {
+    if (!owner && !u.admin) {
       const lb = el("button", {}, "Limits");
       lb.title = "Set this user's tokens per day and requests per minute";
       lb.onclick = () => editLimits(u, D);
       box.append(lb);
+    }
+    if (!owner) {
       const b = el("button", {}, u.disabled ? "Enable" : "Disable");
       b.title = u.disabled ? "Let this user log in and use their keys again" : "Block this user's log-in and all their keys";
       b.onclick = async () => {
@@ -388,7 +456,10 @@ function users(data) {
     return tr;
   };
   if (data.owner && data.owner.tokens_total) tb.append(row(data.owner, "Owner (master key)", "", true));
-  for (const u of list) tb.append(row(u, u.email + (u.disabled ? " (disabled)" : ""), u.name || "", false));
+  for (const u of list) {
+    tb.append(row(u, u.email + (u.disabled ? " (disabled)" : ""), u.name || "", false));
+    if (openKeys.has(u.id)) tb.append(keysRow(u));
+  }
   if (!list.length) { const tr = el("tr"); tr.append(el("td", { colspan: 13, class: "empty" }, q ? "No user matches." : "No one has signed up yet.")); tb.append(tr); }
 }
 
