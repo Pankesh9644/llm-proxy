@@ -31,5 +31,5 @@ fallthrough = false
 # Default traffic limits for every user (the master key is never limited). 0 = no limit.
 # Each user can get their own limits on /admin.
 [vars]
-DEFAULT_DAILY_TOKENS = "200000"   # tokens (in + out) per user per UTC day
+DEFAULT_DAILY_TOKENS = "0"        # tokens (in + out) per user per UTC day; 0 = no daily limit
 DEFAULT_RPM = "20"                # requests per user per minute
