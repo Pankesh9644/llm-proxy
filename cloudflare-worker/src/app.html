@@ -47,6 +47,8 @@
   .tab { flex: 1; text-align: center; font-size: 13px; padding: 7px 14px; border-radius: 7px; border: 1px solid var(--line); color: var(--text); text-decoration: none; }
   .tab[aria-selected=true] { border-color: var(--accent); color: var(--accent); font-weight: 600; }
   .error { color: var(--fail); background: var(--fail-bg); border-radius: 7px; padding: 8px 10px; font-size: 13px; margin-top: 10px; }
+  .pwform { display: grid; gap: 4px; max-width: 360px; }
+  .pwform label { font-size: 13px; margin-top: 6px; }
   .note { background: var(--warn-bg); color: var(--text); border-radius: 7px; padding: 10px 12px; font-size: 13px; }
   .row { display: flex; gap: 8px; align-items: flex-end; flex-wrap: wrap; }
   .row > .grow { flex: 1; min-width: 200px; }
@@ -156,6 +158,17 @@
       <button type="submit" data-icon="check">Save</button>
       <span class="hint" id="name-saved" hidden style="margin:0">Saved</span>
     </form>
+  </section>
+  <section>
+    <h2 data-icon="lock">Password and sessions</h2>
+    <form class="pwform" id="pw-form">
+      <label for="pw-cur">Current password</label><input id="pw-cur" type="password" autocomplete="current-password" required>
+      <label for="pw-new">New password</label><input id="pw-new" type="password" autocomplete="new-password" minlength="8" required placeholder="at least 8 characters">
+      <label for="pw-new2">New password again</label><input id="pw-new2" type="password" autocomplete="new-password" minlength="8" required>
+      <div class="error" id="pw-error" hidden></div>
+      <div class="row" style="margin-top:6px"><button type="submit" data-icon="check">Change password</button><span class="hint" id="pw-saved" hidden style="margin:0">Changed. Your other sessions were logged out.</span></div>
+    </form>
+    <div class="row" style="margin-top:14px;align-items:center"><span class="hint" id="sess-text" style="margin:0"></span><button type="button" id="logout-others">Log out other sessions</button></div>
   </section>
   <section class="callout" id="no-keys" hidden>
     <strong data-icon="bolt">Create your first API key</strong> to start using the models. <a href="/keys">Go to API keys →</a>
@@ -563,6 +576,23 @@ function fillSnippets(key) {
 }
 
 // ---- display name (dashboard) ----
+$("pw-form").onsubmit = async (e) => {
+  e.preventDefault(); $("pw-error").hidden = true; $("pw-saved").hidden = true;
+  if ($("pw-new").value !== $("pw-new2").value) { $("pw-error").textContent = "The two new passwords don't match."; $("pw-error").hidden = false; return; }
+  try {
+    await call("POST", "/api/password", { current: $("pw-cur").value, password: $("pw-new").value });
+    $("pw-form").reset(); $("pw-saved").hidden = false; setTimeout(() => ($("pw-saved").hidden = true), 5000);
+    load();
+  } catch (err) { $("pw-error").textContent = err.message; $("pw-error").hidden = false; }
+};
+$("logout-others").onclick = async () => {
+  try { const r = await call("POST", "/api/sessions/logout-others", {}); $("sess-text").textContent = `Logged out ${r.ended} other session${r.ended === 1 ? "" : "s"}.`; setTimeout(load, 2500); }
+  catch (err) { alert(err.message); }
+};
+function renderSessions(n) {
+  $("sess-text").textContent = n > 1 ? `You're logged in on ${n} browsers or devices (this one included).` : "You're only logged in here.";
+  $("logout-others").hidden = n <= 1;
+}
 $("name-form").onsubmit = async (e) => {
   e.preventDefault();
   try {
@@ -736,7 +766,7 @@ async function load() {
       $("hello").textContent = "Signed in as " + (me.user.name ? me.user.name + " · " : "") + me.user.email;
       $("no-keys").hidden = me.keys.some((k) => !k.revoked_at);
       if (document.activeElement !== $("display-name")) $("display-name").value = me.user.name || "";
-      LIMITS = me.limits || null; renderLimits(LIMITS);
+      LIMITS = me.limits || null; renderLimits(LIMITS); renderSessions(me.sessions || 1);
       renderUsage(me.usage); renderByKey(me.keys, me.usage.by_key);
     } else {
       renderKeys(me.keys, me.usage.by_key, me.limits);

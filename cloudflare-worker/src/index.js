@@ -3,7 +3,7 @@ import DASHBOARD_HTML from "../../pages/dashboard.html";
 import FRIENDLY_JS from "../../pages/friendly.js"; // imported as text (see wrangler.toml)
 import NAV_JS from "../../pages/nav.js";
 import APP_HTML from "./app.html"; // sign-up / log-in / API keys / usage page for users
-import { handleAccount, lookupKey, usageStatements, adminUsers, adminKeys, adminRevokeKey, setUserDisabled, setUserLimits, setUserAdmin, sameSite, sessionUser, keyGuessBlocked, recordKeyFailure, KEY_BLOCK_SECONDS } from "./accounts.js";
+import { handleAccount, lookupKey, usageStatements, adminUsers, adminKeys, adminRevokeKey, setUserDisabled, setUserLimits, setUserAdmin, adminResetPassword, sameSite, sessionUser, keyGuessBlocked, recordKeyFailure, KEY_BLOCK_SECONDS } from "./accounts.js";
 import { checkLimits, tickStatements, defaultLimits, parseLimit, isAdmin, isOwner, migrateAdminEmails, ownerEmail, sharedCap, setSharedCap } from "./limits.js";
 import { loadPool, poolStatements, handlePoolApi, adminPool, adminSetPaused } from "./pool.js";
 
@@ -949,6 +949,12 @@ async function handleLogsApi(request, env, url, path, ctx) {
     let found;
     const target = await env.LOGS_DB.prepare("SELECT email, is_admin FROM users WHERE id = ?").bind(Number(toggle[1])).first();
     if (!target) return json(404, { error: "User not found" });
+    if (body.reset_password) {
+      // Admins reset users' passwords; an admin's (or the owner's) only the owner can.
+      if (isAdmin(target) && !v.owner) return json(403, { error: "Only the owner can reset an admin's password." });
+      const temp = await adminResetPassword(env.LOGS_DB, Number(toggle[1]));
+      return temp ? json(200, { ok: true, temporary_password: temp }, NO_STORE) : json(404, { error: "User not found" });
+    }
     if ("admin" in body) {
       // Only the owner (or the master key) makes or removes admins; the owner always stays one.
       if (!v.owner) return json(403, { error: "Only the owner can make or remove admins." });

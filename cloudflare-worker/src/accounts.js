@@ -299,7 +299,8 @@ export async function handleAccount(request, env, path) {
     const usage = await userUsage(db, user.id);
     const t = usage.days.find((d) => d.day === usage.today);
     const limits = { ...limitsFor(row || {}, env), tokens_today: t ? (t.tokens_in || 0) + (t.tokens_out || 0) : 0 };
-    return json(200, { user, keys: keys.results, usage, limits });
+    const sess = await db.prepare("SELECT COUNT(*) AS n FROM sessions WHERE user_id = ? AND expires_at > ?").bind(user.id, Date.now()).first();
+    return json(200, { user, keys: keys.results, usage, limits, sessions: sess?.n || 0 });
   }
 
   if (method === "POST" && path === "/api/me") {
@@ -308,6 +309,32 @@ export async function handleAccount(request, env, path) {
     const name = String(body.name ?? "").replace(/[\u0000-\u001f\u007f<>]/g, "").trim().slice(0, 80) || null;
     await db.prepare("UPDATE users SET name = ? WHERE id = ?").bind(name, user.id).run();
     return json(200, { ok: true, name });
+  }
+
+  if (method === "POST" && path === "/api/password") {
+    // Change the password: needs the current one; every other session is logged out.
+    const ip = clientIp(request);
+    if (await tooManyAttempts(db, ip)) return fail(429, "Too many attempts. Wait 15 minutes and try again.");
+    const body = await request.json().catch(() => ({}));
+    const current = String(body.current || ""), next = String(body.password || "");
+    const row = await db.prepare("SELECT pass_hash FROM users WHERE id = ?").bind(user.id).first();
+    if (!row || !(await checkPassword(current, row.pass_hash))) {
+      await recordAttempt(db, ip);
+      return fail(403, "Your current password is wrong.");
+    }
+    if (next.length < 8 || next.length > 200) return fail(400, "Use a new password of at least 8 characters.");
+    const mine = await sha256(readCookie(request));
+    await db.batch([
+      db.prepare("UPDATE users SET pass_hash = ? WHERE id = ?").bind(await hashPassword(next), user.id),
+      db.prepare("DELETE FROM sessions WHERE user_id = ? AND token_hash != ?").bind(user.id, mine),
+    ]);
+    return json(200, { ok: true });
+  }
+
+  if (method === "POST" && path === "/api/sessions/logout-others") {
+    const mine = await sha256(readCookie(request));
+    const res = await db.prepare("DELETE FROM sessions WHERE user_id = ? AND token_hash != ?").bind(user.id, mine).run();
+    return json(200, { ok: true, ended: res.meta.changes || 0 });
   }
 
   if (method === "POST" && path === "/api/keys") {
@@ -410,6 +437,17 @@ export async function setUserAdmin(db, id, admin) {
   const res = await db.prepare("UPDATE users SET is_admin = ? WHERE id = ?").bind(admin ? 1 : 0, id).run();
   KEY_CACHE.clear();
   return res.meta.changes > 0;
+}
+
+// Admin: reset a user's password (there is no email to send a reset link). Returns a temporary password, shown
+// once to the admin to pass on; all the user's sessions end. Their API keys keep working.
+export async function adminResetPassword(db, id) {
+  const temp = randomToken(12);
+  const [res] = await db.batch([
+    db.prepare("UPDATE users SET pass_hash = ? WHERE id = ?").bind(await hashPassword(temp), id),
+    db.prepare("DELETE FROM sessions WHERE user_id = ?").bind(id),
+  ]);
+  return res.meta.changes > 0 ? temp : null;
 }
 
 export async function setUserDisabled(db, id, disabled) {
