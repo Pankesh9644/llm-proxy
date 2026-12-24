@@ -24,7 +24,7 @@ The same proxy comes in two forms:
 - **Skips providers that can't take the request.** A provider that runs out of credits, or hits a daily or per-minute limit, is skipped until it resets. A request larger than a provider's limit skips that provider. Groq's free tier allows 8,000 tokens per minute, so larger requests go elsewhere.
 - **Clear error when everything is out.** If no provider is left, you get HTTP 429 with `"code": "credit_limit"` and a `Retry-After` header.
 - **Request cleanup for Gemini.** Fields Gemini rejects (for example `thinking`, `seed`, penalties) are dropped or translated. Tool calls get the thought signature Gemini 3 requires, which LangChain clients drop.
-- **Logs.** One line per attempt in the terminal, plus a `/logs` web page with provider status, a 24-hour summary and a live request table.
+- **Logs and dashboard.** `/logs` is a live, terminal-style log written in plain English ("Answered by Gemini · 1.3s · 9,038 tokens", "OpenRouter paused for 60 min: daily limit reached"), with a switch to the raw lines. `/dashboard` shows totals for the last 24 hours, requests per hour, provider status, routing order and recent problems.
 
 ## Models to request
 
@@ -58,7 +58,7 @@ cp .env.example .env    # add your keys and choose a LITELLM_MASTER_KEY
 ./status.sh             # which providers are available, and when exhausted ones reset
 ```
 
-The log page is at http://localhost:4000/logs. In the browser sign-in prompt, enter any username and use your master key as the password.
+Live logs are at http://localhost:4000/logs and the dashboard is at http://localhost:4000/dashboard. In the browser sign-in prompt, enter any username and use your master key as the password.
 
 ## Deploy the Cloudflare Worker
 
@@ -92,7 +92,8 @@ Worker routes:
 | `POST /v1/embeddings` | Embeddings |
 | `GET /v1/models` | Model list |
 | `GET /status` | Provider availability |
-| `GET /logs` | Log page |
+| `GET /logs` | Live logs, plain English |
+| `GET /dashboard` | Dashboard |
 | `GET /health` | Health check, no key needed |
 
 ## Use it from a client
@@ -120,8 +121,8 @@ In any app with an "OpenAI Compatible" provider setting, use the proxy URL as th
 | `config.yaml` | LiteLLM models and fallback chains |
 | `smart_router.py` | Provider priority, size routing, credit tracking, credit-limit error |
 | `request_logger.py` | One log line per attempt |
-| `log_store.py` | Log storage (SQLite) and the `/logs` routes for Docker |
-| `logs-page.html` | The `/logs` page, shared by both proxies |
+| `log_store.py` | Log storage (SQLite) and the `/logs` and `/dashboard` routes for Docker |
+| `pages/` | `/logs` and `/dashboard` pages and their shared `friendly.js`, used by both proxies |
 | `cloudflare-worker/src/index.js` | The whole Worker |
 | `cloudflare-worker/migrations/` | D1 table for the Worker's logs |
 

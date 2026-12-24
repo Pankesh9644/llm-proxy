@@ -1,0 +1,67 @@
+// Plain-English wording for proxy log lines, shared by /logs and /dashboard.
+// Served at /logs/friendly.js by both the Docker proxy and the Cloudflare Worker.
+const NAMES = { gemini: "Gemini", groq: "Groq", "groq-chat": "Groq", openrouter: "OpenRouter", "openrouter-chat": "OpenRouter",
+  ollama: "Ollama Cloud", embed: "Embeddings", auto: "Auto", "auto-chat": "Auto" };
+const nice = (p) => NAMES[p] || p;
+const num = (n) => Number(n).toLocaleString();
+const ICON = { OK: "✓", FAIL: "✗", SKIP: "↷", OUT: "⏸", BACK: "↺", LIMIT: "⛔", ROUTE: "→" };
+
+function errorText(msg) {
+  const status = (msg.match(/status=(\d{3})/) || msg.match(/"code":\s*(\d{3})/) || [])[1];
+  const raw = (msg.match(/"message":\s*"((?:[^"\\]|\\.)*)/) || [])[1] || (msg.split("error=")[1] || "").replace(/^litellm\.\w+:\s*(\w+:\s*)?\w+Exception\s*-\s*/, "");
+  const detail = raw.replace(/\\"/g, '"').replace(/\s*\(ref: [^)]*\)?/, "").replace(/\s+/g, " ").trim();
+  const t = msg.toLowerCase();
+  let why = "error";
+  if (/is not set/.test(t)) why = "API key not set";
+  else if (/too large|context.length|maximum context/.test(t)) why = "request too large for it";
+  else if (/per.?day|daily|\brpd\b|\btpd\b/.test(t)) why = "daily limit reached";
+  else if (status === "402" || /credits|billing|payment/.test(t)) why = "out of credits";
+  else if (status === "429" || /rate.?limit|quota|too many requests/.test(t)) why = "rate limit hit";
+  else if (status === "503" || /high demand|overloaded|unavailable/.test(t)) why = "busy right now";
+  else if (status === "401" || status === "403" || /invalid api key|unauthorized/.test(t)) why = "key rejected";
+  else if (/timed? ?out|timeout/.test(t)) why = "timed out";
+  else if (status === "400" || status === "422") why = "rejected the request";
+  else if (status) why = "error " + status;
+  return { why: status && !why.includes(status) ? `${why} (${status})` : why, detail: detail.slice(0, 160) };
+}
+
+function friendly(r) {
+  const m = r.message || "";
+  const f = (re) => (m.match(re) || [])[1];
+  const group = f(/group=(\S+)/), model = (f(/model=(\S+)/) || "").replace(/^[a-z]+\//, "");
+  const secs = f(/\s([\d.]+)s(?:\s|$)/);
+  switch (r.level) {
+    case "OK": {
+      if (group === "embed") {
+        const v = f(/vectors=(\d+)/), d = f(/dims=(\d+)/);
+        return ["Embeddings created", model, v && `${v} vector(s) of ${d} numbers`, secs && `${secs}s`].filter(Boolean).join(" · ");
+      }
+      const tok = m.match(/tokens=(\d+)\+(\d+)=(\d+)/);
+      const parts = [`Answered by ${nice(group)}`, model, secs && `${secs}s`];
+      if (tok) parts.push(`${num(tok[3])} tokens (${num(tok[1])} in, ${num(tok[2])} out)`);
+      if (/\sstream\b/.test(m)) parts.push("streamed");
+      return parts.filter(Boolean).join(" · ");
+    }
+    case "FAIL": {
+      const e = errorText(m);
+      return `${nice(group)} failed: ${e.why}${secs ? ` after ${secs}s` : ""}${e.detail ? ` · "${e.detail}"` : ""}`;
+    }
+    case "SKIP": {
+      if (group) return `Skipped ${nice(group)}: ${errorText(m).why}`;
+      const items = [...m.replace(/^SKIP\s+/, "").matchAll(/([\w-]+) \(([^)]*)\)/g)].map(([, p, why]) =>
+        `${nice(p)} (${why.replace(/request ~(\d+) tokens > its (\d+) limit/, (_, a, b) => `request is ~${num(a)} tokens, its limit is ${num(b)}`)})`);
+      return `Skipped ${items.join(", ") || m.replace(/^SKIP\s+/, "")}`;
+    }
+    case "OUT": {
+      const o = m.match(/^OUT\s+([\w-]+):\s*(.*?),\s*skipping it for (.*)$/);
+      return o ? `${nice(o[1])} paused for ${o[3]}: ${o[2]}` : m.replace(/^OUT\s+/, "");
+    }
+    case "BACK": return `Trying ${nice(f(/^BACK\s+([\w-]+)/))} again: its pause is over`;
+    case "LIMIT": return `All providers are out of credits, request refused: ${m.replace(/^LIMIT\s+all providers out of credits:\s*/, "")}`;
+    case "ROUTE": {
+      const order = (f(/order=(.*)$/) || "").split(" > ").map(nice).join(" → ");
+      return `Auto routing: ${f(/tier=(\w+)/)} request (~${num(f(/input~(\d+)/) || 0)} tokens), trying ${order}`;
+    }
+  }
+  return m;
+}

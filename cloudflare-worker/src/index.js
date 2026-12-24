@@ -1,4 +1,6 @@
-import LOGS_HTML from "../../logs-page.html"; // shared with the local Docker proxy
+import LOGS_HTML from "../../pages/logs.html"; // pages shared with the local Docker proxy
+import DASHBOARD_HTML from "../../pages/dashboard.html";
+import FRIENDLY_JS from "../../pages/friendly.js"; // imported as text (see wrangler.toml)
 
 // OpenAI-compatible LLM proxy on Cloudflare Workers (free plan).
 // One URL for Hermes; each request tries Gemini -> Groq -> OpenRouter -> Ollama Cloud and returns the first
@@ -538,8 +540,12 @@ async function handleLogs(request, env, url) {
   }
   const path = url.pathname.replace(/\/+$/, "");
   const noStore = { "Cache-Control": "no-store" };
-  if (path === "/logs") {
-    return new Response(LOGS_HTML, { headers: { "Content-Type": "text/html; charset=utf-8", ...noStore } });
+  if (path === "/logs" || path === "/dashboard") {
+    const html = path === "/logs" ? LOGS_HTML : DASHBOARD_HTML;
+    return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8", ...noStore } });
+  }
+  if (path === "/logs/friendly.js") {
+    return new Response(FRIENDLY_JS, { headers: { "Content-Type": "text/javascript; charset=utf-8", ...noStore } });
   }
   if (!env.LOGS_DB) return json(503, { error: { message: "LOGS_DB is not bound" } });
   if (path === "/logs/api/rows") {
@@ -561,6 +567,18 @@ async function handleLogs(request, env, url) {
     ).bind(Date.now() - 24 * 3600 * 1000).all();
     return json(200, { rows: results }, noStore);
   }
+  if (path === "/logs/api/hourly") {
+    // Hours start on the viewer's local clock (offset = their UTC offset in minutes).
+    const off = Math.max(-840, Math.min(840, Number(url.searchParams.get("offset") || 0))) * 60000;
+    const { results } = await env.LOGS_DB.prepare(
+      `SELECT CAST((ts + ?1) / 3600000 AS INTEGER) * 3600000 - ?1 AS hour, -- D1 stores ts as REAL
+              SUM(level = 'OK') AS ok, SUM(level = 'FAIL') AS failed,
+              SUM(COALESCE(tokens_in, 0) + COALESCE(tokens_out, 0)) AS tokens
+         FROM logs WHERE ts > ?2 AND level IN ('OK', 'FAIL')
+        GROUP BY hour ORDER BY hour`,
+    ).bind(Math.trunc(off), Date.now() - 24 * 3600 * 1000).all();
+    return json(200, { rows: results }, noStore);
+  }
   if (path === "/logs/api/status") {
     const res = await status(env);
     return new Response(res.body, { status: res.status, headers: { "Content-Type": "application/json", ...noStore } });
@@ -572,7 +590,7 @@ export default {
   async fetch(request, env, ctx) {
     const path = new URL(request.url).pathname.replace(/\/+$/, "");
     if (path === "" || path === "/health") return json(200, { status: "ok" });
-    if (path === "/logs" || path.startsWith("/logs/")) return handleLogs(request, env, new URL(request.url));
+    if (path === "/logs" || path === "/dashboard" || path.startsWith("/logs/")) return handleLogs(request, env, new URL(request.url));
     if (!authorized(request, env)) return openaiError(401, "Invalid or missing API key", "authentication_error");
 
     if (request.method === "GET" && path === "/status") return status(env);

@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LLM proxy · logs</title>
+<style>
+  :root {
+    --bg: #0c0c0b; --bar: #161615; --line: #262624; --text: #d6d6d0; --muted: #85857d;
+    --ok: #5cc48d; --fail: #f2837a; --warn: #e8b84a; --info: #8fb2ee;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 13px/1.5 var(--mono); display: flex; flex-direction: column; }
+  .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 8px 14px; background: var(--bar); border-bottom: 1px solid var(--line); }
+  .title { font-weight: 600; }
+  .muted { color: var(--muted); }
+  a { color: var(--info); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  input, button { font: inherit; font-size: 12px; padding: 3px 8px; border: 1px solid var(--line); border-radius: 5px; background: var(--bg); color: var(--text); }
+  input { min-width: 240px; }
+  button { cursor: pointer; }
+  button:hover { border-color: var(--muted); }
+  .spacer { flex: 1; }
+  .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); margin-right: 6px; vertical-align: 1px; }
+  .paused .dot { background: var(--muted); }
+  #term { flex: 1; overflow: auto; padding: 10px 14px 24px; white-space: pre-wrap; word-break: break-word; }
+  .ln { display: block; }
+  .ts { color: var(--muted); }
+  .OK { color: var(--ok); } .FAIL, .LIMIT { color: var(--fail); } .OUT, .SKIP { color: var(--warn); } .ROUTE, .BACK { color: var(--info); }
+  #jump { position: fixed; right: 18px; bottom: 16px; display: none; background: var(--bar); }
+</style>
+</head>
+<body>
+<div class="bar">
+  <span class="title">llm-proxy</span><span class="muted" id="where"></span>
+  <a href="/dashboard">Dashboard →</a>
+  <span class="spacer"></span>
+  <input type="search" id="q" placeholder="filter (e.g. failed, groq, credits)">
+  <button id="raw" title="Switch between plain-English and the original log lines">Raw lines</button>
+  <button id="pause">Pause</button>
+  <button id="clear">Clear</button>
+  <span class="muted" id="live"><span class="dot"></span>live</span>
+</div>
+<div id="term" aria-live="polite"></div>
+<button id="jump">↓ new lines</button>
+<script src="/logs/friendly.js"></script>
+<script>
+const $ = (id) => document.getElementById(id);
+const term = $("term");
+const MAX_LINES = 2000;
+let lastId = 0, paused = false, lines = [];
+
+const pad = (n) => String(n).padStart(2, "0");
+function stamp(ts) {
+  const d = new Date(ts), today = new Date().toDateString() === d.toDateString();
+  const time = `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  return today ? time : d.toLocaleDateString(undefined, { month: "short", day: "numeric" }) + " " + time;
+}
+
+let raw = localStorage.getItem("llm-logs-raw") === "1";
+
+function lineEl(r) {
+  const span = document.createElement("span");
+  span.className = "ln";
+  const level = r.level || "";
+  const ts = document.createElement("span"); ts.className = "ts"; ts.textContent = stamp(r.ts) + "  ";
+  const icon = document.createElement("span"); icon.className = level; icon.textContent = (ICON[level] || "·") + " ";
+  const body = document.createElement("span");
+  let text;
+  try { text = friendly(r); } catch { text = r.message || ""; }
+  span.dataset.friendly = text;
+  span.dataset.raw = r.message || "";
+  span.append(ts, icon, body);
+  setText(span);
+  span.dataset.text = (stamp(r.ts) + " " + level + " " + text + " " + (r.message || "")).toLowerCase();
+  return span;
+}
+function setText(span) {
+  const body = span.lastChild, level = span.children[1].className;
+  if (raw) {
+    body.replaceChildren(Object.assign(document.createElement("span"), { className: level, textContent: span.dataset.raw.slice(0, level.length) }),
+      document.createTextNode(span.dataset.raw.slice(level.length)));
+  } else {
+    body.textContent = span.dataset.friendly;
+  }
+  span.title = raw ? span.dataset.friendly : span.dataset.raw;
+}
+
+function visible(el) {
+  const q = $("q").value.trim().toLowerCase();
+  return !q || el.dataset.text.includes(q);
+}
+
+const atBottom = () => term.scrollHeight - term.scrollTop - term.clientHeight < 40;
+const toBottom = () => { term.scrollTop = term.scrollHeight; $("jump").style.display = "none"; };
+
+function append(rows) {
+  const stick = atBottom();
+  const frag = document.createDocumentFragment();
+  for (const r of rows) {
+    const el = lineEl(r);
+    el.hidden = !visible(el);
+    lines.push(el);
+    frag.append(el);
+  }
+  term.append(frag);
+  while (lines.length > MAX_LINES) lines.shift().remove();
+  if (stick) toBottom(); else if (rows.length) $("jump").style.display = "block";
+}
+
+async function poll() {
+  if (paused) return;
+  try {
+    const res = await fetch("/logs/api/rows?limit=500&after=" + lastId, { credentials: "same-origin" });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const { rows } = await res.json();
+    if (rows.length) {
+      lastId = Math.max(lastId, ...rows.map((r) => r.id));
+      append(rows.reverse()); // the API returns newest first; a terminal reads oldest first
+    }
+    $("live").lastChild.textContent = "live";
+  } catch (e) {
+    $("live").lastChild.textContent = "can't reach the proxy (" + e.message + ")";
+  }
+}
+
+$("q").addEventListener("input", () => { for (const el of lines) el.hidden = !visible(el); toBottom(); });
+$("pause").addEventListener("click", () => {
+  paused = !paused;
+  $("pause").textContent = paused ? "Resume" : "Pause";
+  $("live").classList.toggle("paused", paused);
+  $("live").lastChild.textContent = paused ? "paused" : "live";
+  if (!paused) poll();
+});
+const rawLabel = () => { $("raw").textContent = raw ? "Plain English" : "Raw lines"; };
+rawLabel();
+$("raw").addEventListener("click", () => {
+  raw = !raw; localStorage.setItem("llm-logs-raw", raw ? "1" : "0"); rawLabel();
+  const stick = atBottom(); for (const el of lines) setText(el); if (stick) toBottom();
+});
+$("clear").addEventListener("click", () => { term.replaceChildren(); lines = []; });
+$("jump").addEventListener("click", toBottom);
+term.addEventListener("scroll", () => { if (atBottom()) $("jump").style.display = "none"; });
+
+fetch("/logs/api/status", { credentials: "same-origin" }).then((r) => r.json()).then((s) => {
+  if (s.proxy) { $("where").textContent = "· " + s.proxy; document.title = "logs · " + s.proxy; }
+}).catch(() => {});
+poll();
+setInterval(poll, 2000);
+</script>
+</body>
+</html>

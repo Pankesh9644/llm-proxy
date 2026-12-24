@@ -2,7 +2,7 @@
 
 - emit(): prints "[llm-request] HH:MM:SS <message>" (docker logs) and stores the line in SQLite
   (/app/data/logs.db, in the llm-proxy-data Docker volume; kept LOG_RETENTION_DAYS days).
-- register_routes(): adds /logs (the page in logs-page.html, shared with the Cloudflare Worker)
+- register_routes(): adds /logs (terminal view) and /dashboard (pages/*.html, shared with the Cloudflare Worker)
   and /logs/api/{rows,summary,status} to the LiteLLM proxy's own web server on :4000.
   Login: any username, password = LITELLM_MASTER_KEY (browser prompt), or a Bearer token.
 """
@@ -16,7 +16,7 @@ import time
 from datetime import datetime
 
 DB_PATH = os.environ.get("LOGS_DB_PATH", "/app/data/logs.db")
-PAGE_PATH = os.environ.get("LOGS_PAGE_PATH", "/app/logs-page.html")
+PAGES_DIR = os.environ.get("LOGS_PAGES_DIR", "/app/pages")
 LOG_RETENTION_DAYS = 3
 
 _lock = threading.Lock()
@@ -78,6 +78,22 @@ def _summary() -> list[dict]:
                  FROM logs WHERE ts > ? AND level IN ('OK', 'FAIL') AND provider IS NOT NULL
                 GROUP BY provider ORDER BY ok DESC""",
             (int((time.time() - 86400) * 1000),),
+        )
+        return [dict(r) for r in cur.fetchall()]
+
+
+def _hourly(offset_minutes: int) -> list[dict]:
+    """Answered/failed attempts and tokens per hour for the last 24 hours. Hours start on the
+    viewer's local clock (offset_minutes = their UTC offset), so +5:30 zones line up too."""
+    off = int(offset_minutes) * 60_000
+    with _lock:
+        cur = _db().execute(
+            """SELECT CAST((ts + ?) / 3600000 AS INTEGER) * 3600000 - ? AS hour,
+                      SUM(level = 'OK') AS ok, SUM(level = 'FAIL') AS failed,
+                      SUM(COALESCE(tokens_in, 0) + COALESCE(tokens_out, 0)) AS tokens
+                 FROM logs WHERE ts > ? AND level IN ('OK', 'FAIL')
+                GROUP BY hour ORDER BY hour""",
+            (off, off, int((time.time() - 86400) * 1000)),
         )
         return [dict(r) for r in cur.fetchall()]
 
@@ -151,7 +167,7 @@ def register_routes() -> None:
         return
     try:
         from fastapi import Request
-        from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
+        from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
         from litellm.proxy.proxy_server import app
     except Exception as e:
         print(f"[llm-request] /logs page not available: {e}", flush=True)
@@ -168,14 +184,27 @@ def register_routes() -> None:
             headers={"WWW-Authenticate": 'Basic realm="llm-proxy logs", charset="UTF-8"'},
         )
 
-    async def page(request: Request):
+    def page(name: str):
+        async def handler(request: Request):
+            if (denied := guard(request)) is not None:
+                return denied
+            path = os.path.join(PAGES_DIR, name)
+            try:
+                with open(path, encoding="utf-8") as f:
+                    return HTMLResponse(f.read(), headers=no_store)
+            except OSError:
+                return PlainTextResponse(f"{path} is missing: mount the pages folder (see run.sh).", status_code=500)
+
+        return handler
+
+    async def script(request: Request):
         if (denied := guard(request)) is not None:
             return denied
         try:
-            with open(PAGE_PATH, encoding="utf-8") as f:
-                return HTMLResponse(f.read(), headers=no_store)
+            with open(os.path.join(PAGES_DIR, "friendly.js"), encoding="utf-8") as f:
+                return Response(f.read(), media_type="text/javascript", headers=no_store)
         except OSError:
-            return PlainTextResponse(f"{PAGE_PATH} is missing: mount logs-page.html (see run.sh).", status_code=500)
+            return PlainTextResponse("friendly.js is missing: mount the pages folder (see run.sh).", status_code=500)
 
     async def rows(request: Request, after: int = 0, limit: int = 300):
         if (denied := guard(request)) is not None:
@@ -187,17 +216,31 @@ def register_routes() -> None:
             return denied
         return JSONResponse({"rows": _summary()}, headers=no_store)
 
+    async def hourly(request: Request, offset: int = 0):
+        if (denied := guard(request)) is not None:
+            return denied
+        return JSONResponse({"rows": _hourly(max(-840, min(840, offset)))}, headers=no_store)
+
     async def status(request: Request):
         if (denied := guard(request)) is not None:
             return denied
         return JSONResponse(_status(), headers=no_store)
 
     before = len(app.router.routes)
-    for path, fn in (("/logs", page), ("/logs/api/rows", rows), ("/logs/api/summary", summary), ("/logs/api/status", status)):
+    routes = (
+        ("/logs", page("logs.html")),
+        ("/dashboard", page("dashboard.html")),
+        ("/logs/friendly.js", script),
+        ("/logs/api/rows", rows),
+        ("/logs/api/summary", summary),
+        ("/logs/api/hourly", hourly),
+        ("/logs/api/status", status),
+    )
+    for path, fn in routes:
         app.add_api_route(path, fn, methods=["GET"], include_in_schema=False)
     # Move the new routes to the front so no catch-all route of the proxy answers them first.
     added = app.router.routes[before:]
     del app.router.routes[before:]
     app.router.routes[0:0] = added
     _registered = True
-    print("[llm-request] /logs page ready (login: any username, password = LITELLM_MASTER_KEY)", flush=True)
+    print("[llm-request] /logs and /dashboard ready (login: any username, password = LITELLM_MASTER_KEY)", flush=True)

@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LLM proxy · dashboard</title>
+<style>
+  :root {
+    --bg: #f7f7f5; --panel: #ffffff; --text: #1d1d1b; --muted: #6b6b66; --line: #e4e4df; --grid: #eeeeea;
+    --ok: #1f7a4d; --ok-bg: #e6f4ec; --fail: #b42318; --fail-bg: #fdecea; --warn: #9a6700; --warn-bg: #fff4d6;
+    --info: #2f5fa8; --info-bg: #e8eefb; --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #141413; --panel: #1d1d1b; --text: #ecece8; --muted: #9a9a93; --line: #2e2e2b; --grid: #262624;
+      --ok: #5cc48d; --ok-bg: #16301f; --fail: #f2837a; --fail-bg: #3a1a17; --warn: #e8b84a; --warn-bg: #352a10;
+      --info: #8fb2ee; --info-bg: #1a2640;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 12px; padding: 20px 24px 8px; }
+  h1 { font-size: 18px; margin: 0; font-weight: 600; }
+  .sub { color: var(--muted); font-size: 13px; }
+  a { color: var(--info); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .right { margin-left: auto; }
+  main { padding: 8px 24px 32px; display: grid; gap: 16px; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+  h2 { font-size: 13px; font-weight: 600; color: var(--muted); margin: 0 0 10px; text-transform: uppercase; letter-spacing: .04em; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 16px; }
+  .tile { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 16px; }
+  .tile .label { font-size: 12px; color: var(--muted); }
+  .tile .value { font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; margin-top: 2px; }
+  .tile .note { font-size: 12px; color: var(--muted); }
+  .providers { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; }
+  .prov { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+  .prov .name { font-weight: 600; display: flex; justify-content: space-between; align-items: center; }
+  .prov .model { color: var(--muted); font: 12px var(--mono); margin-top: 2px; word-break: break-all; }
+  .prov .detail { font-size: 12px; margin-top: 6px; color: var(--muted); }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-size: 12px; color: var(--muted); font-weight: 600; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  td.msg { word-break: break-word; }
+  .badge { display: inline-block; font: 600 11px var(--mono); padding: 1px 7px; border-radius: 999px; }
+  .b-OK { color: var(--ok); background: var(--ok-bg); }
+  .b-FAIL, .b-LIMIT { color: var(--fail); background: var(--fail-bg); }
+  .b-OUT, .b-SKIP { color: var(--warn); background: var(--warn-bg); }
+  .empty { color: var(--muted); padding: 12px 8px; }
+  .two { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; }
+  .chain { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 4px 0 10px; font: 12.5px var(--mono); }
+  .chain .step { border: 1px solid var(--line); border-radius: 6px; padding: 2px 8px; }
+  .chain .arrow { color: var(--muted); }
+  .chain-label { font-size: 12px; color: var(--muted); }
+  /* chart */
+  .legend { display: flex; gap: 16px; font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+  .key { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+  .chart-wrap { position: relative; }
+  svg { display: block; width: 100%; height: 200px; overflow: visible; }
+  .axis { font-size: 11px; fill: var(--muted); font-variant-numeric: tabular-nums; }
+  .gridline { stroke: var(--grid); stroke-width: 1; }
+  .baseline { stroke: var(--line); stroke-width: 1; }
+  .hit { fill: transparent; cursor: default; }
+  .tip { position: absolute; pointer-events: none; background: var(--panel); border: 1px solid var(--line); border-radius: 6px;
+         padding: 6px 9px; font-size: 12px; box-shadow: 0 2px 8px rgba(0,0,0,.12); white-space: nowrap; display: none; }
+  .tip b { font-variant-numeric: tabular-nums; }
+  details { margin-top: 8px; font-size: 12px; }
+  summary { cursor: pointer; color: var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <h1>LLM proxy dashboard</h1><span class="sub" id="where"></span><span class="sub" id="sub">loading…</span>
+  <a class="right" href="/logs">Live logs →</a>
+</header>
+<main>
+  <div class="tiles" id="tiles"></div>
+
+  <section>
+    <h2>Requests per hour · last 24 hours</h2>
+    <div class="legend"><span><span class="key" style="background:var(--ok)"></span>Answered</span><span><span class="key" style="background:var(--fail)"></span>Provider errors</span></div>
+    <div class="chart-wrap"><svg id="chart" role="img" aria-label="Requests per hour"></svg><div class="tip" id="tip"></div></div>
+    <details><summary>Show as table</summary><table id="hourly-table"><thead><tr><th>Hour</th><th class="num">Answered</th><th class="num">Failed</th><th class="num">Tokens</th></tr></thead><tbody></tbody></table></details>
+  </section>
+
+  <section>
+    <h2>Providers</h2>
+    <div class="providers" id="providers"></div>
+  </section>
+
+  <div class="two">
+    <section>
+      <h2>By provider · last 24 hours</h2>
+      <table id="summary"><thead><tr>
+        <th>Provider</th><th class="num">Answered</th><th class="num">Failed</th><th class="num">Tokens in</th><th class="num">Tokens out</th><th class="num">Avg time</th>
+      </tr></thead><tbody></tbody></table>
+    </section>
+    <section>
+      <h2>Routing</h2>
+      <div id="routing"></div>
+    </section>
+  </div>
+
+  <section>
+    <h2>Recent problems</h2>
+    <table><thead><tr><th>Time</th><th>Event</th><th>Provider</th><th>What happened</th></tr></thead><tbody id="problems"></tbody></table>
+  </section>
+</main>
+<script src="/logs/friendly.js"></script>
+<script>
+const $ = (id) => document.getElementById(id);
+const SVG = "http://www.w3.org/2000/svg";
+function el(tag, attrs = {}, text) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  if (text != null) e.textContent = text;
+  return e;
+}
+function sv(tag, attrs = {}, text) {
+  const e = document.createElementNS(SVG, tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  if (text != null) e.textContent = text;
+  return e;
+}
+const fmtNum = (n) => (n == null ? "—" : Number(n).toLocaleString());
+const fmtTime = (ts) => new Date(ts).toLocaleString(undefined, { month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+const fmtHour = (ts) => new Date(ts).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+async function api(path) {
+  const res = await fetch(path, { credentials: "same-origin" });
+  if (!res.ok) throw new Error(path + " " + res.status);
+  return res.json();
+}
+
+function tiles(sum) {
+  const t = sum.reduce((a, r) => ({ ok: a.ok + (r.ok || 0), failed: a.failed + (r.failed || 0), tin: a.tin + (r.tokens_in || 0), tout: a.tout + (r.tokens_out || 0),
+    time: a.time + (r.avg_seconds || 0) * (r.ok || 0) }), { ok: 0, failed: 0, tin: 0, tout: 0, time: 0 });
+  const attempts = t.ok + t.failed;
+  const items = [
+    ["Answered", fmtNum(t.ok), "last 24 hours"],
+    ["Provider errors", fmtNum(t.failed), "the next provider in the chain was tried"],
+    ["Success rate", attempts ? Math.round((t.ok / attempts) * 100) + "%" : "—", "answered ÷ all provider attempts"],
+    ["Tokens", fmtNum(t.tin + t.tout), fmtNum(t.tin) + " in · " + fmtNum(t.tout) + " out"],
+    ["Avg response", t.ok ? (t.time / t.ok).toFixed(2) + "s" : "—", "answered requests"],
+  ];
+  $("tiles").replaceChildren(...items.map(([label, value, note]) => {
+    const d = el("div", { class: "tile" });
+    d.append(el("div", { class: "label" }, label), el("div", { class: "value" }, value), el("div", { class: "note" }, note));
+    return d;
+  }));
+}
+
+function chart(hours) {
+  // 24 hourly buckets ending with the current hour, so empty hours still show.
+  const now = new Date(); now.setMinutes(0, 0, 0);
+  const byHour = new Map(hours.map((h) => [h.hour, h]));
+  const buckets = [];
+  for (let i = 23; i >= 0; i--) {
+    const start = now.getTime() - i * 3600e3;
+    const h = byHour.get(start) || {};
+    buckets.push({ start, ok: h.ok || 0, failed: h.failed || 0, tokens: h.tokens || 0 });
+  }
+  const svg = $("chart"), W = svg.clientWidth || 800, H = 200, padL = 34, padB = 22, padT = 8;
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  svg.replaceChildren();
+  const max = Math.max(1, ...buckets.map((b) => b.ok + b.failed));
+  const step = max <= 4 ? 1 : Math.ceil(max / 4 / Math.pow(10, Math.floor(Math.log10(max / 4)))) * Math.pow(10, Math.floor(Math.log10(max / 4)));
+  const top = Math.ceil(max / step) * step;
+  const y = (v) => padT + (H - padT - padB) * (1 - v / top);
+  for (let v = 0; v <= top; v += step) {
+    svg.append(sv("line", { class: v ? "gridline" : "baseline", x1: padL, x2: W, y1: y(v), y2: y(v) }));
+    svg.append(sv("text", { class: "axis", x: padL - 6, y: y(v) + 4, "text-anchor": "end" }, String(v)));
+  }
+  const slot = (W - padL) / buckets.length, bw = Math.max(4, Math.min(28, slot * 0.6));
+  const tip = $("tip");
+  buckets.forEach((b, i) => {
+    const x = padL + i * slot + (slot - bw) / 2;
+    const g = sv("g", { class: "col" });
+    const okTop = y(b.ok), failTop = y(b.ok + b.failed), base = y(0);
+    // Answered sits on the baseline; failed stacks above it with a 2px gap; only the top segment is rounded.
+    if (b.ok) g.append(sv("path", { d: barPath(x, okTop, bw, base - okTop, !b.failed), fill: "var(--ok)" }));
+    if (b.failed) {
+      const bottom = b.ok ? okTop - 2 : base;
+      if (bottom > failTop) g.append(sv("path", { d: barPath(x, failTop, bw, bottom - failTop, true), fill: "var(--fail)" }));
+    }
+    if (i % 3 === 0 || i === buckets.length - 1) svg.append(sv("text", { class: "axis", x: x + bw / 2, y: H - 6, "text-anchor": "middle" }, fmtHour(b.start)));
+    const hit = sv("rect", { class: "hit", x: padL + i * slot, y: padT, width: slot, height: H - padT - padB });
+    hit.addEventListener("mousemove", (e) => {
+      tip.replaceChildren(el("div", {}, fmtHour(b.start) + " – " + fmtHour(b.start + 3600e3)));
+      for (const [k, v] of [["Answered", b.ok], ["Failed", b.failed], ["Tokens", b.tokens]]) {
+        const row = el("div", {}, k + ": "); row.append(el("b", {}, fmtNum(v))); tip.append(row);
+      }
+      const box = svg.parentElement.getBoundingClientRect();
+      tip.style.display = "block";
+      tip.style.left = Math.min(box.width - tip.offsetWidth, Math.max(0, e.clientX - box.left + 12)) + "px";
+      tip.style.top = Math.max(0, e.clientY - box.top - tip.offsetHeight - 8) + "px";
+    });
+    hit.addEventListener("mouseleave", () => { tip.style.display = "none"; });
+    svg.append(g, hit);
+  });
+  const tb = document.querySelector("#hourly-table tbody");
+  tb.replaceChildren(...buckets.filter((b) => b.ok || b.failed).reverse().map((b) => {
+    const tr = el("tr");
+    tr.append(el("td", {}, fmtHour(b.start)), el("td", { class: "num" }, fmtNum(b.ok)), el("td", { class: "num" }, fmtNum(b.failed)), el("td", { class: "num" }, fmtNum(b.tokens)));
+    return tr;
+  }));
+}
+function barPath(x, y, w, h, roundTop) {
+  const r = roundTop ? Math.min(4, w / 2, h) : 0;
+  return `M${x},${y + h} V${y + r} Q${x},${y} ${x + r},${y} H${x + w - r} Q${x + w},${y} ${x + w},${y + r} V${y + h} Z`;
+}
+
+function providers(s) {
+  $("providers").replaceChildren(...Object.entries(s.providers).map(([name, p]) => {
+    const card = el("div", { class: "prov" });
+    const head = el("div", { class: "name" }, nice(name));
+    head.append(el("span", { class: "badge " + (p.available ? "b-OK" : "b-OUT") }, p.available ? "✓ available" : "⏸ out"));
+    card.append(head, el("div", { class: "model" }, p.model));
+    const bits = [];
+    if (!p.key_set) bits.push("API key not set");
+    if (!p.available) bits.push(p.reason + ", back in " + p.back_in);
+    if (p.requests_left != null) bits.push(p.requests_left + " requests left");
+    if (p.tokens_left_this_minute != null) bits.push(p.tokens_left_this_minute + " tokens left this minute");
+    if (bits.length) card.append(el("div", { class: "detail" }, bits.join(" · ")));
+    return card;
+  }));
+}
+
+function chain(label, names) {
+  const wrap = el("div");
+  wrap.append(el("div", { class: "chain-label" }, label));
+  const c = el("div", { class: "chain" });
+  (names || []).forEach((n, i) => { if (i) c.append(el("span", { class: "arrow" }, "→")); c.append(el("span", { class: "step" }, nice(n))); });
+  wrap.append(c);
+  return wrap;
+}
+function routing(s) {
+  const box = $("routing");
+  box.replaceChildren(chain("Default order (a picked provider moves to the front)", s.default_order));
+  const tiers = s.auto_tiers || {};
+  const sizes = { small: "auto-chat, small requests", medium: "auto-chat, medium requests", large: "auto-chat, large requests" };
+  for (const [tier, names] of Object.entries(tiers)) box.append(chain(sizes[tier] || "auto-chat, " + tier, names));
+  if (s.embeddings) box.append(el("div", { class: "chain-label" }, `Embeddings: ${s.embeddings.model}, ${s.embeddings.dimensions} dimensions`));
+}
+
+function summary(rows) {
+  const tb = document.querySelector("#summary tbody");
+  tb.replaceChildren();
+  if (!rows.length) { const tr = el("tr"); tr.append(el("td", { colspan: 6, class: "empty" }, "No requests in the last 24 hours.")); tb.append(tr); }
+  for (const r of rows) {
+    const tr = el("tr");
+    tr.append(el("td", {}, nice(r.provider)));
+    for (const v of [fmtNum(r.ok), fmtNum(r.failed), fmtNum(r.tokens_in), fmtNum(r.tokens_out), r.avg_seconds == null ? "—" : r.avg_seconds.toFixed(2) + "s"]) tr.append(el("td", { class: "num" }, v));
+    tb.append(tr);
+  }
+}
+
+function problems(rows) {
+  const bad = rows.filter((r) => ["FAIL", "OUT", "LIMIT"].includes(r.level)).slice(0, 15);
+  const tb = $("problems");
+  tb.replaceChildren();
+  if (!bad.length) { const tr = el("tr"); tr.append(el("td", { colspan: 4, class: "empty" }, "No failures in the recent log.")); tb.append(tr); return; }
+  for (const r of bad) {
+    const tr = el("tr");
+    const lv = el("td"); lv.append(el("span", { class: "badge b-" + r.level }, r.level));
+    let text; try { text = friendly(r); } catch { text = r.message; }
+    const msg = el("td", { class: "msg", title: r.message }, (ICON[r.level] || "") + " " + text);
+    tr.append(el("td", {}, fmtTime(r.ts)), lv, el("td", {}, r.provider ? nice(r.provider) : ""), msg);
+    tb.append(tr);
+  }
+}
+
+let lastHours = [];
+async function load() {
+  try {
+    const [s, sum, hourly, recent] = await Promise.all([api("/logs/api/status"), api("/logs/api/summary"), api("/logs/api/hourly?offset=" + -new Date().getTimezoneOffset()), api("/logs/api/rows?limit=500")]);
+    if (s.proxy) { $("where").textContent = s.proxy + " ·"; document.title = "dashboard · " + s.proxy; }
+    tiles(sum.rows); lastHours = hourly.rows; chart(lastHours); providers(s); routing(s); summary(sum.rows); problems(recent.rows);
+    $("sub").textContent = "updated " + new Date().toLocaleTimeString();
+  } catch (e) {
+    $("sub").textContent = "could not load: " + e.message;
+  }
+}
+window.addEventListener("resize", () => chart(lastHours));
+load();
+setInterval(load, 15000);
+</script>
+</body>
+</html>
