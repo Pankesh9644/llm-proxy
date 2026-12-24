@@ -193,7 +193,7 @@ export async function handleAccount(request, env, path) {
     if (path === "/auth/signup") {
       await recordAttempt(db, ip);
       if (password.length < 8 || password.length > 200) return fail(400, "Use a password of at least 8 characters.");
-      const name = String(body.name || "").trim().slice(0, 80) || null;
+      const name = String(body.name || "").replace(/[\u0000-\u001f\u007f<>]/g, "").trim().slice(0, 80) || null;
       const exists = await db.prepare("SELECT id FROM users WHERE email = ?").bind(email).first();
       if (exists) return fail(409, "An account with this email already exists. Log in instead.");
       const row = await db.prepare("INSERT INTO users (email, name, pass_hash, created_at) VALUES (?, ?, ?, ?) RETURNING id")
@@ -226,6 +226,14 @@ export async function handleAccount(request, env, path) {
       "SELECT id, name, prefix, created_at, last_used, revoked_at FROM api_keys WHERE user_id = ? ORDER BY revoked_at IS NOT NULL, created_at DESC",
     ).bind(user.id).all();
     return json(200, { user, keys: keys.results, usage: await userUsage(db, user.id) });
+  }
+
+  if (method === "POST" && path === "/api/me") {
+    // Change the display name (shown next to your requests on the public logs page).
+    const body = await request.json().catch(() => ({}));
+    const name = String(body.name ?? "").replace(/[\u0000-\u001f\u007f<>]/g, "").trim().slice(0, 80) || null;
+    await db.prepare("UPDATE users SET name = ? WHERE id = ?").bind(name, user.id).run();
+    return json(200, { ok: true, name });
   }
 
   if (method === "POST" && path === "/api/keys") {

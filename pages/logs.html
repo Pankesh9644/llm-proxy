@@ -151,7 +151,7 @@ fetch("/logs/api/status", { credentials: "same-origin" }).then((r) => r.json()).
   if (s.proxy) { $("where").textContent = "· " + s.proxy; document.title = "logs · " + s.proxy; }
 }).catch(() => {});
 renderNav().then((session) => {
-  if (session && !session.logged_in) $("where").textContent += " · public view: who sent each request is hidden";
+  if (session && !session.logged_in) $("where").textContent += " · public view: names shown, emails hidden";
 });
 poll();
 setInterval(poll, 2000);

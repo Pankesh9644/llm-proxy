@@ -35,7 +35,7 @@ The same proxy comes in two forms:
 | `/dashboard` | goes to `/login` | your usage: per day, per provider, per key |
 | `/keys` | goes to `/login` | create and revoke your API keys, how-to-use |
 | `/providers` | goes to `/login` | add your own Gemini / Groq / OpenRouter / Ollama key to the shared pool |
-| `/logs` | public live log; who sent each request is hidden | your own requests marked "for you" (admins see emails) |
+| `/logs` | public live log with each requester's display name (never emails) | your own requests marked "for you" (admins also see emails) |
 | `/admin` | asks for the master key | admins only (see below); others get 403 |
 | `/v1/*` | needs a key | needs a key: your own, or the master key |
 

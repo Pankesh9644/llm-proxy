@@ -106,7 +106,7 @@
     </div>
     <p class="hint">One OpenAI-compatible API key for free models (Gemini, Groq, OpenRouter, Ollama Cloud) with automatic fallback.</p>
     <form id="auth-form">
-      <div id="name-field" hidden><label for="name" data-icon="user">Name (optional)</label><input id="name" autocomplete="name" maxlength="80"></div>
+      <div id="name-field" hidden><label for="name" data-icon="user">Name (optional)</label><input id="name" autocomplete="name" maxlength="80"><div class="hint" style="margin:4px 0 0">Shown next to your requests on the public logs page. Your email is never shown.</div></div>
       <label for="em" data-icon="mail">Email</label><input id="em" type="email" autocomplete="email" required>
       <label for="pw" data-icon="lock">Password</label><input id="pw" type="password" autocomplete="current-password" required minlength="8">
       <div class="error" id="auth-error" hidden></div>
@@ -120,6 +120,15 @@
 <!-- /dashboard -->
 <main id="view-dashboard" hidden>
   <div class="pagehead"><h1>Dashboard</h1><span class="hint" id="hello"></span></div>
+  <section>
+    <h2 data-icon="user">Display name</h2>
+    <p class="hint">Shown next to your requests on the <a href="/logs">logs page</a>, which anyone can see. Leave it empty to stay anonymous. Your email is never shown there.</p>
+    <form class="row" id="name-form">
+      <div class="grow"><input id="display-name" maxlength="80" placeholder="e.g. Pankesh" aria-label="Display name"></div>
+      <button type="submit" data-icon="check">Save</button>
+      <span class="hint" id="name-saved" hidden style="margin:0">Saved</span>
+    </form>
+  </section>
   <section class="callout" id="no-keys" hidden>
     <strong data-icon="bolt">Create your first API key</strong> to start using the models. <a href="/keys">Go to API keys →</a>
   </section>
@@ -404,6 +413,16 @@ function fillSnippets(key) {
   $("py").textContent = `from openai import OpenAI\nclient = OpenAI(base_url="${location.origin}/v1", api_key="${k}")\nprint(client.chat.completions.create(model="auto-chat",\n      messages=[{"role": "user", "content": "Hello"}]).choices[0].message.content)`;
 }
 
+// ---- display name (dashboard) ----
+$("name-form").onsubmit = async (e) => {
+  e.preventDefault();
+  try {
+    await call("POST", "/api/me", { name: $("display-name").value });
+    $("name-saved").hidden = false; setTimeout(() => ($("name-saved").hidden = true), 2000);
+    load();
+  } catch (err) { alert(err.message); }
+};
+
 // ---- provider keys (/providers) ----
 let pkChoicesBuilt = false;
 function buildChoices() {
@@ -481,6 +500,7 @@ async function load() {
     if (VIEW === "dashboard") {
       $("hello").textContent = "Signed in as " + (me.user.name ? me.user.name + " · " : "") + me.user.email;
       $("no-keys").hidden = me.keys.some((k) => !k.revoked_at);
+      if (document.activeElement !== $("display-name")) $("display-name").value = me.user.name || "";
       renderUsage(me.usage); renderByKey(me.keys, me.usage.by_key);
     } else {
       renderKeys(me.keys, me.usage.by_key);

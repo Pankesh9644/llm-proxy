@@ -659,17 +659,19 @@ async function handleLogsApi(request, env, url, path) {
   const v = await viewer(request, env);
 
   if (path === "/logs/api/rows") {
-    // Public. Admins see who each request was for; a logged-in user sees "you" on their own; others see nobody.
+    // Public. Everyone sees the requester's display name (never the email); admins also see the email;
+    // a logged-in user sees "you" on their own requests. No name set -> nothing shown (except to admins).
     const after = Number(url.searchParams.get("after") || 0);
     const limit = Math.min(500, Number(url.searchParams.get("limit") || 300));
     const { results } = await env.LOGS_DB.prepare(
       `SELECT l.id, l.ts, l.level, l.provider, l.model, l.seconds, l.tokens_in, l.tokens_out, l.message, l.user_id,
-              CASE WHEN l.user_id = 0 THEN 'owner' ELSE u.email END AS email
+              CASE WHEN l.user_id = 0 THEN 'owner' ELSE u.email END AS email,
+              CASE WHEN l.user_id = 0 THEN 'owner' ELSE NULLIF(TRIM(u.name), '') END AS name
          FROM logs l LEFT JOIN users u ON u.id = l.user_id WHERE l.id > ? ORDER BY l.id DESC LIMIT ?`,
     ).bind(after, limit).all();
-    const rows = results.map(({ user_id, email, ...r }) => {
-      if (v.admin) return { ...r, user: email };
-      return { ...r, message: scrub(r.message), user: v.user && user_id === v.user.id ? "you" : null };
+    const rows = results.map(({ user_id, email, name, ...r }) => {
+      if (v.admin) return { ...r, user: name && email && name !== email ? `${name} (${email})` : email };
+      return { ...r, message: scrub(r.message), user: v.user && user_id === v.user.id ? "you" : name ? scrub(name) : null };
     });
     return json(200, { rows }, NO_STORE);
   }
