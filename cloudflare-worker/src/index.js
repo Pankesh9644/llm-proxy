@@ -4,6 +4,7 @@ import FRIENDLY_JS from "../../pages/friendly.js"; // imported as text (see wran
 import NAV_JS from "../../pages/nav.js";
 import APP_HTML from "./app.html"; // sign-up / log-in / API keys / usage page for users
 import { handleAccount, lookupKey, usageStatements, adminUsers, setUserDisabled, sameSite, sessionUser } from "./accounts.js";
+import { loadPool, poolStatements, handlePoolApi, adminPool, adminSetPaused } from "./pool.js";
 
 // OpenAI-compatible LLM proxy on Cloudflare Workers (free plan).
 // One URL for Hermes; each request tries Gemini -> Groq -> OpenRouter -> Ollama Cloud and returns the first
@@ -167,12 +168,12 @@ async function flushLogs(env) {
   const rows = LOG_BUFFER.splice(0, LOG_BUFFER.length);
   try {
     const stmt = env.LOGS_DB.prepare(
-      "INSERT INTO logs (ts, level, provider, model, seconds, tokens_in, tokens_out, message, user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO logs (ts, level, provider, model, seconds, tokens_in, tokens_out, message, user_id, pool_key_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     );
     const batch = rows.map((r) =>
-      stmt.bind(r.ts, r.level, r.provider ?? null, r.model ?? null, r.seconds ?? null, r.tokens_in ?? null, r.tokens_out ?? null, r.message, r.user_id ?? null),
+      stmt.bind(r.ts, r.level, r.provider ?? null, r.model ?? null, r.seconds ?? null, r.tokens_in ?? null, r.tokens_out ?? null, r.message, r.user_id ?? null, r.pool_key_id ?? null),
     );
-    batch.push(...usageStatements(env.LOGS_DB, rows));
+    batch.push(...usageStatements(env.LOGS_DB, rows), ...poolStatements(env.LOGS_DB, rows));
     if (Math.random() < 0.02) batch.push(env.LOGS_DB.prepare("DELETE FROM logs WHERE ts < ?").bind(Date.now() - LOG_RETENTION_MS));
     await env.LOGS_DB.batch(batch);
   } catch (err) {
@@ -180,8 +181,13 @@ async function flushLogs(env) {
   }
 }
 
-function log(status, group, model, ms, extra = "", usage, who) {
-  emit(status, `${status.padEnd(4)} group=${group.padEnd(10)} model=${model}  ${(ms / 1000).toFixed(2)}s${usageText(usage)}${extra}`, {
+// slot: which key answered ({ poolId, error, invalid } for a pooled key; null/undefined = owner's own key).
+function log(status, group, model, ms, extra = "", usage, who, slot) {
+  const keyText = slot?.poolId != null ? `  key=#${slot.poolId}` : "";
+  emit(status, `${status.padEnd(4)} group=${group.padEnd(10)} model=${model}${keyText}  ${(ms / 1000).toFixed(2)}s${usageText(usage)}${extra}`, {
+    pool_key_id: slot?.poolId ?? null,
+    key_error: slot?.error ?? null,
+    key_invalid: Boolean(slot?.invalid),
     provider: group,
     model,
     seconds: Math.round(ms) / 1000,
@@ -200,12 +206,42 @@ async function authenticate(request, env, ctx) {
 }
 
 // ---- Credit / limit tracking -------------------------------------------------------------
-// A provider that answers "no credits" (402) or "limit reached" (429) is left out of the order
-// until it should have quota again. Kept in memory and in KV (LLM_STATE) so every Cloudflare
+// Tracked per key ("slot"): "gemini" = the owner's own key (Worker secret), "gemini#12" = pooled key 12.
+// A key that answers "no credits" (402), "limit reached" (429) or "invalid key" (401/403) is left out
+// until it should work again; a provider is skipped only when all of its keys are out. Kept in memory and in KV (LLM_STATE) so every Cloudflare
 // instance knows; KV can take up to a minute to reach other locations.
-const SKIP_SECONDS = { no_credits: 30 * 60, daily_limit: 60 * 60, rate_limit: 60 };
-const REASON_TEXT = { no_credits: "no credits left", daily_limit: "daily limit reached", rate_limit: "rate limit reached" };
-const EXHAUSTED = new Map(); // provider -> { reason, until }
+const SKIP_SECONDS = { no_credits: 30 * 60, daily_limit: 60 * 60, rate_limit: 60, invalid_key: 6 * 3600 };
+const REASON_TEXT = { no_credits: "no credits left", daily_limit: "daily limit reached", rate_limit: "rate limit reached", invalid_key: "key rejected" };
+const EXHAUSTED = new Map(); // slot -> { reason, until }
+const MAX_KEYS_PER_PROVIDER = 3; // keys of one provider tried per request before moving on
+const ROTATE = new Map(); // provider -> counter, to spread requests over its keys
+
+// All keys for a provider: the owner's own (Worker secret) first in the list, then the pool. Rotated per request.
+function slotsFor(name, env, pool) {
+  const p = PROVIDERS[name] || { key: EMBED.key };
+  const slots = [];
+  if (env[p.key]) slots.push({ id: name, secret: env[p.key], poolId: null });
+  for (const k of pool.get(name) || []) slots.push({ id: `${name}#${k.id}`, secret: k.secret, poolId: k.id });
+  return slots;
+}
+
+function rotated(name, slots) {
+  if (slots.length < 2) return slots;
+  const n = ROTATE.get(name) || 0;
+  ROTATE.set(name, n + 1);
+  const start = n % slots.length;
+  return [...slots.slice(start), ...slots.slice(0, start)];
+}
+
+// Summary for a provider: available keys, or why none is (soonest-back first).
+function providerState(name, env, pool) {
+  const slots = slotsFor(name, env, pool);
+  const free = slots.filter((s) => isAvailable(s.id));
+  if (free.length) return { slots, free };
+  if (!slots.length) return { slots, free, why: "no API key", until: Infinity };
+  const soonest = slots.map((s) => EXHAUSTED.get(s.id)).filter(Boolean).sort((a, b) => a.until - b.until)[0];
+  return { slots, free, why: soonest ? REASON_TEXT[soonest.reason] + (slots.length > 1 ? ` on all ${slots.length} keys` : "") : "unavailable", until: soonest?.until ?? Date.now() + 60_000 };
+}
 const STATE_KEY = "exhausted";
 
 // Merge the shared record (KV, written by any instance) into this instance's memory.
@@ -237,6 +273,7 @@ async function saveSharedState(env) {
 
 function classify(status, text) {
   const t = text.toLowerCase();
+  if (status === 401 || status === 403 || /api key not valid|api_key_invalid|pass a valid api key|invalid api key|invalid_api_key|incorrect api key|invalid authentication|unauthori[sz]ed/.test(t)) return "invalid_key";
   if (status === 413 || /request too large|too large for model|context.length|maximum context/.test(t)) return null;
   const limited = status === 429 || /rate.?limit|quota|resource_exhausted/.test(t);
   if (status === 402 || (!limited && /credit|insufficient_quota|subscribe/.test(t))) return "no_credits";
@@ -322,15 +359,13 @@ function quotaBlocks(name, needed) {
 }
 
 // 429 sent when every provider in the order is out of credits or rate-limited.
-function creditLimitResponse(chain) {
+function creditLimitResponse(chain, env, pool) {
   const now = Date.now();
-  const parts = chain.map((p) => {
-    const e = EXHAUSTED.get(p);
-    return e ? `${p}: ${REASON_TEXT[e.reason]} (try again in ${human((e.until - now) / 1000)})` : `${p}: unavailable`;
-  });
-  const soonest = Math.min(...chain.map((p) => EXHAUSTED.get(p)?.until ?? now + 60_000));
+  const states = chain.map((p) => [p, providerState(p, env, pool)]);
+  const parts = states.map(([p, st]) => `${p}: ${st.why || "unavailable"}${Number.isFinite(st.until) ? ` (try again in ${human((st.until - now) / 1000)})` : ""}`);
+  const soonest = Math.min(...states.map(([, st]) => (Number.isFinite(st.until) ? st.until : now + 3600_000)));
   const wait = Math.max(1, Math.round((soonest - now) / 1000));
-  const message = `Credit limit reached on all providers. ${parts.join("; ")}. Try again in ${human(wait)}, or add credits / another provider key.`;
+  const message = `Credit limit reached on all providers. ${parts.join("; ")}. Try again in ${human(wait)}, or add a provider key at /providers.`;
   emit("LIMIT", `LIMIT all providers out of credits: ${parts.join("; ")}`);
   return json(429, { error: { message, type: "credit_limit_exceeded", code: "credit_limit" } }, { "Retry-After": String(wait), "x-should-retry": "false" });
 }
@@ -375,13 +410,15 @@ async function chatCompletions(request, env, ctx, who) {
   if (!chain) return openaiError(404, `Unknown model '${requested}'. Use one of: ${Object.keys(MODEL_NAMES).join(", ")}`, "invalid_request_error");
 
   await loadSharedState(env);
+  const pool = await loadPool(env);
   let changed = false;
   const save = () => changed && ctx.waitUntil(saveSharedState(env));
   const needed = estimateInputTokens(body) + Number(body.max_tokens || body.max_completion_tokens || 0);
   const usable = [], skipped = [], tooLarge = [];
   for (const p of chain) {
     let why = null;
-    if (!isAvailable(p)) why = REASON_TEXT[EXHAUSTED.get(p).reason];
+    const st = providerState(p, env, pool);
+    if (!st.free.length) why = st.why;
     else if (needed > (CONTEXT_TOKENS[p] ?? Infinity)) {
       tooLarge.push(p);
       why = `request ~${needed} tokens > its ${CONTEXT_TOKENS[p]} limit`;
@@ -394,79 +431,83 @@ async function chatCompletions(request, env, ctx, who) {
     if (tooLarge.length === chain.length) {
       return json(413, { error: { message: `Request too large for every provider (~${needed} tokens). Shorten the prompt or chat history.`, type: "request_too_large", code: "context_length_exceeded" } }, { "x-should-retry": "false" });
     }
-    return creditLimitResponse(chain.filter((p) => !tooLarge.includes(p)));
+    return creditLimitResponse(chain.filter((p) => !tooLarge.includes(p)), env, pool);
   }
 
   let last = { status: 502, message: "No provider available" };
-  for (let i = 0; i < usable.length; i++) {
-    const name = usable[i];
+  let attempt = 0;
+  for (const name of usable) {
     const p = PROVIDERS[name];
     const label = `${name}/${p.model}`;
-    const started = Date.now();
-    if (!env[p.key]) {
-      log("SKIP", name, label, 0, `  error=${p.key} is not set`, undefined, who);
-      continue;
-    }
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), ATTEMPT_TIMEOUT_MS);
-    let upstream;
-    try {
-      upstream = await fetch(env[`${name.toUpperCase()}_URL`] || p.url, { // *_URL: optional override, for testing
-        method: "POST",
-        headers: { Authorization: `Bearer ${env[p.key]}`, "Content-Type": "application/json" },
-        body: JSON.stringify(requestFor(name, body, p.model, p.extra)),
-        signal: controller.signal,
-      });
-    } catch (e) {
-      clearTimeout(timer);
-      last = { status: 504, message: `${name}: ${e.name === "AbortError" ? "timed out" : e.message}` };
-      log("FAIL", name, label, Date.now() - started, `  error=${last.message}`, undefined, who);
-      continue;
-    }
-    clearTimeout(timer);
-    if (recordQuota(name, upstream.headers)) changed = true;
-
-    if (!upstream.ok) {
-      const full = (await upstream.text()).replace(/\s+/g, " ");
-      const text = full.slice(0, 300);
-      last = { status: upstream.status, message: `${name} returned ${upstream.status}: ${text}` };
-      log("FAIL", name, label, Date.now() - started, `  status=${upstream.status}  error=${text.slice(0, 160)}`, undefined, who);
-      const reason = classify(upstream.status, full);
-      if (reason) {
-        markExhausted(name, reason, retryAfterSeconds(upstream.headers, full));
-        changed = true;
+    const keys = rotated(name, slotsFor(name, env, pool).filter((s) => isAvailable(s.id))).slice(0, MAX_KEYS_PER_PROVIDER);
+    for (const slot of keys) {
+      const started = Date.now();
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), ATTEMPT_TIMEOUT_MS);
+      let upstream;
+      try {
+        upstream = await fetch(env[`${name.toUpperCase()}_URL`] || p.url, { // *_URL: optional override, for testing
+          method: "POST",
+          headers: { Authorization: `Bearer ${slot.secret}`, "Content-Type": "application/json" },
+          body: JSON.stringify(requestFor(name, body, p.model, p.extra)),
+          signal: controller.signal,
+        });
+      } catch (e) {
+        clearTimeout(timer);
+        last = { status: 504, message: `${name}: ${e.name === "AbortError" ? "timed out" : e.message}` };
+        log("FAIL", name, label, Date.now() - started, `  error=${last.message}`, undefined, who, { ...slot, error: last.message });
+        attempt++;
+        break; // network trouble: another key of the same provider won't help
       }
-      continue; // any error (rate limit, no credits, bad key, too large, outage) -> next provider
-    }
+      clearTimeout(timer);
+      if (recordQuota(slot.id, upstream.headers)) changed = true;
 
-    const headers = {
-      "x-llm-provider": name,
-      "x-llm-model": p.model,
-      "x-llm-attempted-fallbacks": String(i),
-    };
-    save();
-    if (body.stream) {
-      const stream = loggedStream(upstream.body, (usage) => {
-        log("OK", name, label, Date.now() - started, "  stream", usage, who);
-        ctx.waitUntil(flushLogs(env));
-      });
-      return new Response(stream, {
-        status: 200,
-        headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", ...headers },
-      });
+      if (!upstream.ok) {
+        const full = (await upstream.text()).replace(/\s+/g, " ");
+        const text = full.slice(0, 300);
+        last = { status: upstream.status, message: `${name} returned ${upstream.status}: ${text}` };
+        const reason = classify(upstream.status, full);
+        log("FAIL", name, label, Date.now() - started, `  status=${upstream.status}  error=${text.slice(0, 160)}`, undefined, who,
+          { ...slot, error: `${upstream.status}: ${text.slice(0, 150)}`, invalid: reason === "invalid_key" && slot.poolId != null });
+        attempt++;
+        if (reason) {
+          markExhausted(slot.id, reason, reason === "invalid_key" ? null : retryAfterSeconds(upstream.headers, full));
+          changed = true;
+          continue; // this key is out: try the provider's next key
+        }
+        break; // bad request, too large, outage: try the next provider
+      }
+
+      const headers = {
+        "x-llm-provider": name,
+        "x-llm-model": p.model,
+        "x-llm-attempted-fallbacks": String(attempt),
+        "x-llm-key": slot.poolId != null ? `pool#${slot.poolId}` : "owner",
+      };
+      save();
+      if (body.stream) {
+        const stream = loggedStream(upstream.body, (usage) => {
+          log("OK", name, label, Date.now() - started, "  stream", usage, who, slot);
+          ctx.waitUntil(flushLogs(env));
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", ...headers },
+        });
+      }
+      const data = await upstream.json();
+      if (name === "gemini") rememberSignatures(data?.choices?.[0]?.message);
+      log("OK", name, label, Date.now() - started, "", data.usage, who, slot);
+      return json(200, data, headers);
     }
-    const data = await upstream.json();
-    if (name === "gemini") rememberSignatures(data?.choices?.[0]?.message);
-    log("OK", name, label, Date.now() - started, "", data.usage, who);
-    return json(200, data, headers);
   }
   save();
   const fitting = chain.filter((p) => !tooLarge.includes(p));
-  if (fitting.every((p) => !isAvailable(p))) return creditLimitResponse(fitting);
+  if (fitting.every((p) => !providerState(p, env, pool).free.length)) return creditLimitResponse(fitting, env, pool);
   return openaiError(last.status >= 400 ? last.status : 502, `All providers failed. Last error: ${last.message}`);
 }
 
-async function embeddings(request, env, who) {
+async function embeddings(request, env, who, ctx) {
   let body;
   try {
     body = await request.json();
@@ -474,18 +515,30 @@ async function embeddings(request, env, who) {
     return openaiError(400, "Request body must be JSON", "invalid_request_error");
   }
   if (body.model !== "embed") return openaiError(404, `Unknown embedding model '${body.model}'. Use: embed`, "invalid_request_error");
-  if (!env[EMBED.key]) return openaiError(503, `${EMBED.key} is not set`);
-  const started = Date.now();
+  // Gemini keys: the owner's own, then pooled ones; a key that is out moves on to the next Gemini key.
+  await loadSharedState(env);
+  const keys = rotated("embed", slotsFor("gemini", env, await loadPool(env)).filter((s) => isAvailable(s.id))).slice(0, MAX_KEYS_PER_PROVIDER);
+  if (!keys.length) return openaiError(429, "No Gemini key is available for embeddings right now (all out of quota or none set).", "credit_limit_exceeded");
   const label = `gemini/${EMBED.model}`;
-  const upstream = await fetch(env.EMBED_URL || EMBED.url, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${env[EMBED.key]}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ dimensions: EMBED.dimensions, ...body, model: EMBED.model }),
-  });
-  const text = await upstream.text();
+  let upstream, text, started, slot;
+  for (slot of keys) {
+    started = Date.now();
+    upstream = await fetch(env.EMBED_URL || EMBED.url, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${slot.secret}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ dimensions: EMBED.dimensions, ...body, model: EMBED.model }),
+    });
+    text = await upstream.text();
+    if (upstream.ok) break;
+    const reason = classify(upstream.status, text);
+    log("FAIL", "embed", label, Date.now() - started, `  status=${upstream.status}  error=${text.replace(/\s+/g, " ").slice(0, 160)}`, undefined, who,
+      { ...slot, error: `${upstream.status}: ${text.slice(0, 150)}`, invalid: reason === "invalid_key" && slot.poolId != null });
+    if (!reason) break;
+    markExhausted(slot.id, reason, reason === "invalid_key" ? null : retryAfterSeconds(upstream.headers, text));
+    ctx.waitUntil(saveSharedState(env));
+  }
   if (!upstream.ok) {
     const reason = classify(upstream.status, text);
-    log("FAIL", "embed", label, Date.now() - started, `  status=${upstream.status}  error=${text.replace(/\s+/g, " ").slice(0, 160)}`, undefined, who);
     const message = reason ? `Embedding credit limit reached on gemini: ${REASON_TEXT[reason]}. Embeddings never switch provider (vectors from different models can't be mixed).` : `Embedding failed: gemini returned ${upstream.status}: ${text.slice(0, 300)}`;
     return json(reason ? 429 : upstream.status, { error: { message, type: reason ? "credit_limit_exceeded" : "proxy_error", code: String(upstream.status) } }, reason ? { "x-should-retry": "false" } : {});
   }
@@ -496,23 +549,27 @@ async function embeddings(request, env, who) {
   const dims = typeof first === "string" ? Math.floor((first.replace(/=+$/, "").length * 3) / 4 / 4) : first?.length ?? "?";
   // Gemini's embedding API reports no usage; count input as ~4 characters per token.
   const inputTokens = Math.ceil(JSON.stringify(body.input ?? "").length / 4);
-  log("OK", "embed", label, Date.now() - started, `  vectors=${n}  dims=${dims}`, { prompt_tokens: data.usage?.prompt_tokens ?? inputTokens, completion_tokens: 0, total_tokens: data.usage?.prompt_tokens ?? inputTokens }, who);
+  log("OK", "embed", label, Date.now() - started, `  vectors=${n}  dims=${dims}`, { prompt_tokens: data.usage?.prompt_tokens ?? inputTokens, completion_tokens: 0, total_tokens: data.usage?.prompt_tokens ?? inputTokens }, who, slot);
   return new Response(text, { status: 200, headers: { "Content-Type": "application/json", "x-llm-provider": "gemini", "x-llm-model": EMBED.model } });
 }
 
 // Provider availability, reset times and reported quota (as known to this instance + shared KV).
 async function status(env) {
   await loadSharedState(env);
+  const pool = await loadPool(env);
   const now = Date.now();
   const providers = {};
   for (const [name, p] of Object.entries(PROVIDERS)) {
-    const e = EXHAUSTED.get(name);
+    const st = providerState(name, env, pool);
     const q = QUOTA.get(name) || {};
     providers[name] = {
       model: p.model,
-      key_set: Boolean(env[p.key]),
-      available: !(e && e.until > now),
-      ...(e && e.until > now && { reason: REASON_TEXT[e.reason], back_in: human((e.until - now) / 1000) }),
+      key_set: st.slots.length > 0,
+      keys: st.slots.length,
+      keys_available: st.free.length,
+      shared_keys: st.slots.filter((x) => x.poolId != null).length,
+      available: st.free.length > 0,
+      ...(!st.free.length && { reason: st.why, ...(Number.isFinite(st.until) && { back_in: human((st.until - now) / 1000) }) }),
       ...(q.requests != null && now < q.requestsResetAt && { requests_left: q.requests }),
       ...(q.tokens != null && now < q.tokensResetAt && { tokens_left_this_minute: q.tokens }),
     };
@@ -574,7 +631,7 @@ async function handlePage(request, env, url, path) {
   if (path === "" || path === "/") return redirect(v.user ? "/dashboard" : "/login");
   if (path === "/app") return redirect("/dashboard"); // old address
   if (path === "/login" || path === "/signup") return v.user ? redirect(nextPath(url)) : page(APP_HTML);
-  if (path === "/dashboard" || path === "/keys") return v.user ? page(APP_HTML) : redirect(`/login?next=${path}`);
+  if (path === "/dashboard" || path === "/keys" || path === "/providers") return v.user ? page(APP_HTML) : redirect(`/login?next=${path}`);
   if (path === "/admin") {
     if (v.admin) return page(DASHBOARD_HTML);
     if (v.user) return page(simplePage("Admins only", `<p>You're logged in as ${v.user.email.replace(/[<>&"]/g, "")}, which isn't an admin account.</p><p><a href="/dashboard">Back to your dashboard</a></p>`), 403);
@@ -643,6 +700,14 @@ async function handleLogsApi(request, env, url, path) {
     return json(200, { rows: results }, NO_STORE);
   }
   if (path === "/logs/api/users" && request.method === "GET") return json(200, await adminUsers(env.LOGS_DB), NO_STORE);
+  if (path === "/logs/api/pool" && request.method === "GET") return json(200, await adminPool(env.LOGS_DB), NO_STORE);
+  const poolToggle = path.match(/^\/logs\/api\/pool\/(\d+)$/);
+  if (poolToggle && request.method === "POST") {
+    if (!sameSite(request)) return json(403, { error: "Cross-site request refused" });
+    const body = await request.json().catch(() => ({}));
+    const found = await adminSetPaused(env.LOGS_DB, Number(poolToggle[1]), Boolean(body.paused));
+    return found ? json(200, { ok: true }, NO_STORE) : json(404, { error: "Key not found" });
+  }
   const toggle = path.match(/^\/logs\/api\/users\/(\d+)$/);
   if (toggle && request.method === "POST") {
     if (!sameSite(request)) return json(403, { error: "Cross-site request refused" });
@@ -668,6 +733,7 @@ export default {
       const v = await viewer(request, env);
       return json(200, { logged_in: Boolean(v.user), email: v.user?.email ?? null, name: v.user?.name ?? null, admin: v.admin }, NO_STORE);
     }
+    if (path === "/api/provider-keys" || path.startsWith("/api/provider-keys/")) return handlePoolApi(request, env, path);
     if (path.startsWith("/auth/") || path.startsWith("/api/")) return handleAccount(request, env, path);
 
     const who = await authenticate(request, env, ctx);
@@ -675,7 +741,7 @@ export default {
 
     if (request.method === "GET" && path === "/status") return status(env);
     if (request.method === "POST" && (path === "/v1/embeddings" || path === "/embeddings")) {
-      const res = await embeddings(request, env, who);
+      const res = await embeddings(request, env, who, ctx);
       ctx.waitUntil(flushLogs(env));
       return res;
     }

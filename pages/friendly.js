@@ -2,7 +2,11 @@
 // Served at /logs/friendly.js by both the Docker proxy and the Cloudflare Worker.
 const NAMES = { gemini: "Gemini", groq: "Groq", "groq-chat": "Groq", openrouter: "OpenRouter", "openrouter-chat": "OpenRouter",
   ollama: "Ollama Cloud", embed: "Embeddings", auto: "Auto", "auto-chat": "Auto" };
-const nice = (p) => NAMES[p] || p;
+// "gemini#12" = shared key 12 of Gemini (Cloudflare Worker key pool).
+const nice = (p) => {
+  const [name, id] = String(p || "").split("#");
+  return (NAMES[name] || name) + (id ? ` (shared key #${id})` : "");
+};
 const num = (n) => Number(n).toLocaleString();
 const ICON = { OK: "✓", FAIL: "✗", SKIP: "↷", OUT: "⏸", BACK: "↺", LIMIT: "⛔", ROUTE: "→" };
 
@@ -43,26 +47,28 @@ function describe(r) {
         return ["Embeddings created", model, v && `${v} vector(s) of ${d} numbers`, secs && `${secs}s`].filter(Boolean).join(" · ");
       }
       const tok = m.match(/tokens=(\d+)\+(\d+)=(\d+)/);
-      const parts = [`Answered by ${nice(group)}`, model, secs && `${secs}s`];
+      const key = f(/key=#(\d+)/);
+      const parts = [`Answered by ${nice(group)}`, model, key && `shared key #${key}`, secs && `${secs}s`];
       if (tok) parts.push(`${num(tok[3])} tokens (${num(tok[1])} in, ${num(tok[2])} out)`);
       if (/\sstream\b/.test(m)) parts.push("streamed");
       return parts.filter(Boolean).join(" · ");
     }
     case "FAIL": {
       const e = errorText(m);
-      return `${nice(group)} failed: ${e.why}${secs ? ` after ${secs}s` : ""}${e.detail ? ` · "${e.detail}"` : ""}`;
+      const key = f(/key=#(\d+)/);
+      return `${nice(group)}${key ? ` (shared key #${key})` : ""} failed: ${e.why}${secs ? ` after ${secs}s` : ""}${e.detail ? ` · "${e.detail}"` : ""}`;
     }
     case "SKIP": {
       if (group) return `Skipped ${nice(group)}: ${errorText(m).why}`;
-      const items = [...m.replace(/^SKIP\s+/, "").matchAll(/([\w-]+) \(([^)]*)\)/g)].map(([, p, why]) =>
+      const items = [...m.replace(/^SKIP\s+/, "").matchAll(/([\w#-]+) \(([^)]*)\)/g)].map(([, p, why]) =>
         `${nice(p)} (${why.replace(/request ~(\d+) tokens > its (\d+) limit/, (_, a, b) => `request is ~${num(a)} tokens, its limit is ${num(b)}`)})`);
       return `Skipped ${items.join(", ") || m.replace(/^SKIP\s+/, "")}`;
     }
     case "OUT": {
-      const o = m.match(/^OUT\s+([\w-]+):\s*(.*?),\s*skipping it for (.*)$/);
+      const o = m.match(/^OUT\s+([\w#-]+):\s*(.*?),\s*skipping it for (.*)$/);
       return o ? `${nice(o[1])} paused for ${o[3]}: ${o[2]}` : m.replace(/^OUT\s+/, "");
     }
-    case "BACK": return `Trying ${nice(f(/^BACK\s+([\w-]+)/))} again: its pause is over`;
+    case "BACK": return `Trying ${nice(f(/^BACK\s+([\w#-]+)/))} again: its pause is over`;
     case "LIMIT": return `All providers are out of credits, request refused: ${m.replace(/^LIMIT\s+all providers out of credits:\s*/, "")}`;
     case "ROUTE": {
       const order = (f(/order=(.*)$/) || "").split(" > ").map(nice).join(" → ");

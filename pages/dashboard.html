@@ -58,7 +58,7 @@
   .legend { display: flex; gap: 16px; font-size: 12px; color: var(--muted); margin-bottom: 6px; }
   .key { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
   .chart-wrap { position: relative; }
-  svg { display: block; width: 100%; height: 200px; overflow: visible; }
+  #chart { display: block; width: 100%; height: 200px; overflow: visible; }
   .axis { font-size: 11px; fill: var(--muted); font-variant-numeric: tabular-nums; }
   .gridline { stroke: var(--grid); stroke-width: 1; }
   .baseline { stroke: var(--line); stroke-width: 1; }
@@ -74,6 +74,11 @@
   #users .who small { display: block; color: var(--muted); font-size: 12px; }
   #users button { font: inherit; font-size: 12px; padding: 3px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); cursor: pointer; }
   #users tr.off td { color: var(--muted); }
+  #pool td, #pool th { white-space: nowrap; }
+  #pool td.err { white-space: normal; max-width: 320px; color: var(--muted); font-size: 12px; }
+  #pool button { font: inherit; font-size: 12px; padding: 3px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); cursor: pointer; }
+  h2 .ico { vertical-align: -2px; margin-right: 2px; }
+  .prov .name .pname { display: inline-flex; align-items: center; gap: 8px; }
   summary { cursor: pointer; color: var(--muted); }
 </style>
 </head>
@@ -86,14 +91,14 @@
   <div class="tiles" id="tiles"></div>
 
   <section>
-    <h2>Requests per hour · last 24 hours</h2>
+    <h2 data-icon="activity">Requests per hour · last 24 hours</h2>
     <div class="legend"><span><span class="key" style="background:var(--ok)"></span>Answered</span><span><span class="key" style="background:var(--fail)"></span>Provider errors</span></div>
     <div class="chart-wrap"><svg id="chart" role="img" aria-label="Requests per hour"></svg><div class="tip" id="tip"></div></div>
     <details><summary>Show as table</summary><table id="hourly-table"><thead><tr><th>Hour</th><th class="num">Answered</th><th class="num">Failed</th><th class="num">Tokens</th></tr></thead><tbody></tbody></table></details>
   </section>
 
   <section id="users-section" hidden>
-    <h2>Users</h2>
+    <h2 data-icon="users">Users</h2>
     <div class="controls-row">
       <span class="sub" id="users-sub"></span>
       <input type="search" id="user-q" placeholder="Search email or name">
@@ -106,26 +111,36 @@
     </div>
   </section>
 
+  <section id="pool-section" hidden>
+    <h2 data-icon="plug">Shared provider keys</h2>
+    <div class="controls-row"><span class="sub" id="pool-sub"></span></div>
+    <div class="scroll-x">
+    <table id="pool"><thead><tr>
+      <th>Provider</th><th>Key</th><th>Added by</th><th>Status</th><th class="num">Requests</th><th class="num">Tokens</th><th>Last used</th><th>Last error</th><th></th>
+    </tr></thead><tbody></tbody></table>
+    </div>
+  </section>
+
   <section>
-    <h2>Providers</h2>
+    <h2 data-icon="server">Providers</h2>
     <div class="providers" id="providers"></div>
   </section>
 
   <div class="two">
     <section>
-      <h2>By provider · last 24 hours</h2>
+      <h2 data-icon="dashboard">By provider · last 24 hours</h2>
       <table id="summary"><thead><tr>
         <th>Provider</th><th class="num">Answered</th><th class="num">Failed</th><th class="num">Tokens in</th><th class="num">Tokens out</th><th class="num">Avg time</th>
       </tr></thead><tbody></tbody></table>
     </section>
     <section>
-      <h2>Routing</h2>
+      <h2 data-icon="route">Routing</h2>
       <div id="routing"></div>
     </section>
   </div>
 
   <section>
-    <h2>Recent problems</h2>
+    <h2 data-icon="alert">Recent problems</h2>
     <table><thead><tr><th>Time</th><th>Event</th><th>Provider</th><th>What happened</th></tr></thead><tbody id="problems"></tbody></table>
   </section>
 </main>
@@ -236,11 +251,13 @@ function barPath(x, y, w, h, roundTop) {
 function providers(s) {
   $("providers").replaceChildren(...Object.entries(s.providers).map(([name, p]) => {
     const card = el("div", { class: "prov" });
-    const head = el("div", { class: "name" }, nice(name));
+    const head = el("div", { class: "name" });
+    const pname = el("span", { class: "pname" }); pname.innerHTML = providerBadge(name, 22); pname.append(nice(name)); head.append(pname);
     head.append(el("span", { class: "badge " + (p.available ? "b-OK" : "b-OUT") }, p.available ? "✓ available" : "⏸ out"));
     card.append(head, el("div", { class: "model" }, p.model));
     const bits = [];
     if (!p.key_set) bits.push("API key not set");
+    if (p.keys != null) bits.push(`${p.keys} key${p.keys === 1 ? "" : "s"}${p.shared_keys ? ` (${p.shared_keys} shared)` : ""}, ${p.keys_available} available`);
     if (!p.available) bits.push(p.reason + ", back in " + p.back_in);
     if (p.requests_left != null) bits.push(p.requests_left + " requests left");
     if (p.tokens_left_this_minute != null) bits.push(p.tokens_left_this_minute + " tokens left this minute");
@@ -335,6 +352,30 @@ function users(data) {
   if (!list.length) { const tr = el("tr"); tr.append(el("td", { colspan: 11, class: "empty" }, q ? "No user matches." : "No one has signed up yet.")); tb.append(tr); }
 }
 
+function pool(data) {
+  $("pool-section").hidden = false;
+  const active = data.keys.filter((k) => !k.paused && k.status === "active").length;
+  $("pool-sub").textContent = `${fmtNum(data.keys.length)} key${data.keys.length === 1 ? "" : "s"} added by users · ${fmtNum(active)} in use`;
+  const tb = document.querySelector("#pool tbody"); tb.replaceChildren();
+  if (!data.keys.length) { const tr = el("tr"); tr.append(el("td", { colspan: 9, class: "empty" }, "No one has added a provider key yet.")); tb.append(tr); return; }
+  for (const k of data.keys) {
+    const tr = el("tr");
+    const prov = el("td"); prov.innerHTML = providerBadge(k.provider, 20); prov.append(" " + nice(k.provider) + (k.label ? " · " + k.label : ""));
+    const status = k.paused ? ["paused", "b-OUT"] : k.status === "invalid" ? ["rejected", "b-FAIL"] : ["active", "b-OK"];
+    const st = el("td"); st.append(el("span", { class: "badge " + status[1] }, status[0]));
+    const act = el("td"); const b = el("button", {}, k.paused ? "Resume" : "Pause");
+    b.onclick = async () => {
+      const res = await fetch("/logs/api/pool/" + k.id, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ paused: !k.paused }) });
+      if (!res.ok) alert("Could not update the key (" + res.status + ")");
+      load();
+    };
+    act.append(b);
+    tr.append(prov, el("td", { class: "mono" }, "…" + k.hint), el("td", {}, k.email || "(deleted user)"), st,
+      el("td", { class: "num" }, fmtNum(k.requests)), el("td", { class: "num" }, fmtNum(k.tokens)), el("td", {}, fmtAgo(k.last_used)), el("td", { class: "err" }, k.last_error || ""), act);
+    tb.append(tr);
+  }
+}
+
 let lastHours = [];
 async function load() {
   try {
@@ -342,6 +383,7 @@ async function load() {
     if (s.proxy) { $("where").textContent = s.proxy + " ·"; document.title = "dashboard · " + s.proxy; }
     // Users exist only on the Cloudflare Worker; the Docker proxy answers 404 and the section stays hidden.
     api("/logs/api/users").then(users).catch(() => {});
+    api("/logs/api/pool").then(pool).catch(() => {});
     tiles(sum.rows); lastHours = hourly.rows; chart(lastHours); providers(s); routing(s); summary(sum.rows); problems(recent.rows);
     $("sub").textContent = "updated " + new Date().toLocaleTimeString();
   } catch (e) {
@@ -351,6 +393,7 @@ async function load() {
 window.addEventListener("resize", () => chart(lastHours));
 $("user-q").addEventListener("input", () => usersData && users(usersData));
 renderNav();
+for (const e of document.querySelectorAll("[data-icon]")) e.insertAdjacentHTML("afterbegin", icon(e.dataset.icon) + " ");
 load();
 setInterval(load, 15000);
 </script>

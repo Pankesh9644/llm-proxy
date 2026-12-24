@@ -33,7 +33,8 @@ The same proxy comes in two forms:
 | `/` | goes to `/login` | goes to `/dashboard` |
 | `/login`, `/signup` | log-in / sign-up form | goes to `/dashboard` (or `?next=`) |
 | `/dashboard` | goes to `/login` | your usage: per day, per provider, per key |
-| `/keys` | goes to `/login` | create and revoke keys, how-to-use |
+| `/keys` | goes to `/login` | create and revoke your API keys, how-to-use |
+| `/providers` | goes to `/login` | add your own Gemini / Groq / OpenRouter / Ollama key to the shared pool |
 | `/logs` | public live log; who sent each request is hidden | your own requests marked "for you" (admins see emails) |
 | `/admin` | asks for the master key | admins only (see below); others get 403 |
 | `/v1/*` | needs a key | needs a key: your own, or the master key |
@@ -52,6 +53,16 @@ npx wrangler secret put ADMIN_EMAILS   # e.g. you@example.com,teammate@example.c
 - **Master key.** Still works on `/v1/*`; its usage appears as "Owner (master key)".
 - **Security.** Passwords are hashed with PBKDF2-SHA256 (100,000 iterations). Session cookies are `HttpOnly`, `Secure`, `SameSite=Lax`. State-changing calls must be JSON from the site's own origin. Sign-ups and failed log-ins are limited to 20 per IP per 15 minutes. A revoked key or disabled user stops working at once on the instance that handled it, and within a minute on others.
 - **Limits.** None per user: everyone shares the providers' free quotas. Usage is counted per UTC day and kept permanently; raw log lines are kept 3 days.
+
+## Shared provider keys (Cloudflare Worker)
+
+Users can add their own provider API keys at `/providers`. Every key in the pool serves **everyone's** requests, next to the owner's keys from Worker secrets.
+
+- **Checked first.** A key is tested with one call to its provider before it is saved. Wrong keys are refused; a key whose account has no credits is accepted with a note.
+- **Encrypted.** Keys are stored with AES-GCM using the `KEY_SECRET` Worker secret (`openssl rand -base64 32`, then `npx wrangler secret put KEY_SECRET`). Only the last 4 characters are shown again. Keep a copy of `KEY_SECRET`: without it, stored keys can't be read and must be added again.
+- **Per-key fallback.** Requests rotate over a provider's keys. A key that is out of credits, rate-limited or rejected is skipped until it should work again, and the next key of the same provider is tried (up to 3) before moving to the next provider. A key the provider rejects as invalid is marked "rejected"; its owner can fix it at the provider and click "Check again".
+- **Credit.** Each key shows how many requests and tokens it has served. Owners can pause or remove their keys; admins can pause any key at `/admin`.
+- **Use free-tier keys.** On a paid account, other people's requests would cost the key's owner money; the page warns about this.
 
 ## Models to request
 
@@ -150,9 +161,10 @@ In any app with an "OpenAI Compatible" provider setting, use the proxy URL as th
 | `smart_router.py` | Provider priority, size routing, credit tracking, credit-limit error |
 | `request_logger.py` | One log line per attempt |
 | `log_store.py` | Log storage (SQLite) and the `/logs` and `/dashboard` routes for Docker |
-| `pages/` | Logs page, overview page (`/admin` on the Worker, `/dashboard` on Docker), shared `friendly.js` and `nav.js` |
+| `pages/` | Logs page, overview page (`/admin` on the Worker, `/dashboard` on Docker), shared `friendly.js` and `nav.js` (navigation, logo, icons) |
 | `cloudflare-worker/src/index.js` | Worker: routing, fallback, logs |
 | `cloudflare-worker/src/accounts.js` | Sign-up, log-in, sessions, API keys, usage |
+| `cloudflare-worker/src/pool.js` | Shared provider keys: encryption, checks, pool for routing |
 | `cloudflare-worker/src/app.html` | Users' pages: log in / sign up, dashboard, API keys |
 | `cloudflare-worker/migrations/` | D1 tables: logs, users, sessions, keys, daily usage |
 

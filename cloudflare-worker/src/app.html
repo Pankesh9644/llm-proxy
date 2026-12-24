@@ -61,7 +61,7 @@
   .tile .sub { font-size: 12px; color: var(--muted); }
   .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
   .chart-wrap { position: relative; margin-top: 12px; }
-  svg { display: block; width: 100%; height: 180px; overflow: visible; }
+  #chart { display: block; width: 100%; height: 180px; overflow: visible; }
   .axis { font-size: 11px; fill: var(--muted); font-variant-numeric: tabular-nums; }
   .gridline { stroke: var(--grid); } .baseline { stroke: var(--line); }
   .tip { position: absolute; pointer-events: none; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px 9px;
@@ -71,6 +71,26 @@
   .models code { border: 1px solid var(--line); border-radius: 6px; padding: 2px 8px; }
   dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; margin: 0; }
   dt { color: var(--muted); font-size: 13px; } dd { margin: 0; }
+  [data-icon] .ico { margin-right: 2px; }
+  h2[data-icon] .ico { color: var(--accent); vertical-align: -2px; }
+  button { display: inline-flex; align-items: center; gap: 6px; justify-content: center; }
+  .hero { text-align: center; margin: 4px 0 14px; }
+  .hero .name { font-size: 20px; font-weight: 700; margin-top: 6px; }
+  .hero .tag { color: var(--muted); font-size: 13px; }
+  .tile .label { display: flex; align-items: center; gap: 6px; }
+  .tile .label .ico { color: var(--accent); }
+  .pool { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; }
+  .pcard { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; display: flex; gap: 10px; align-items: center; }
+  .pcard .t { font-weight: 600; } .pcard .s { color: var(--muted); font-size: 12px; }
+  .choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin-top: 4px; }
+  .choice { display: flex; gap: 8px; align-items: center; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; cursor: pointer; font-size: 13px; }
+  .choice input { width: auto; margin: 0; }
+  .choice:has(input:checked) { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+  .ok-msg { color: var(--ok); background: var(--ok-bg); border-radius: 7px; padding: 8px 10px; font-size: 13px; margin-top: 10px; }
+  .st { font: 600 11px var(--mono); padding: 1px 7px; border-radius: 999px; white-space: nowrap; }
+  .st-active { color: var(--ok); background: var(--ok-bg); } .st-invalid { color: var(--fail); background: var(--fail-bg); } .st-paused { color: var(--warn); background: var(--warn-bg); }
+  td.actions { white-space: nowrap; text-align: right; } td.actions button { margin-left: 4px; padding: 5px 9px; }
+  .err-line { color: var(--fail); font-size: 12px; margin-top: 2px; max-width: 340px; }
 </style>
 </head>
 <body>
@@ -79,15 +99,16 @@
 <!-- /login and /signup -->
 <div class="auth" id="view-auth" hidden>
   <section>
+    <div class="hero"><div id="hero-logo"></div><div class="name">LLM proxy</div><div class="tag">Free LLMs behind one OpenAI-compatible key</div></div>
     <div class="tabs" role="tablist">
       <a role="tab" class="tab" id="tab-login" href="/login" aria-selected="true">Log in</a>
       <a role="tab" class="tab" id="tab-signup" href="/signup" aria-selected="false">Create account</a>
     </div>
     <p class="hint">One OpenAI-compatible API key for free models (Gemini, Groq, OpenRouter, Ollama Cloud) with automatic fallback.</p>
     <form id="auth-form">
-      <div id="name-field" hidden><label for="name">Name (optional)</label><input id="name" autocomplete="name" maxlength="80"></div>
-      <label for="em">Email</label><input id="em" type="email" autocomplete="email" required>
-      <label for="pw">Password</label><input id="pw" type="password" autocomplete="current-password" required minlength="8">
+      <div id="name-field" hidden><label for="name" data-icon="user">Name (optional)</label><input id="name" autocomplete="name" maxlength="80"></div>
+      <label for="em" data-icon="mail">Email</label><input id="em" type="email" autocomplete="email" required>
+      <label for="pw" data-icon="lock">Password</label><input id="pw" type="password" autocomplete="current-password" required minlength="8">
       <div class="error" id="auth-error" hidden></div>
       <p><button class="primary" id="auth-submit" type="submit" style="width:100%">Log in</button></p>
     </form>
@@ -100,10 +121,10 @@
 <main id="view-dashboard" hidden>
   <div class="pagehead"><h1>Dashboard</h1><span class="hint" id="hello"></span></div>
   <section class="callout" id="no-keys" hidden>
-    <strong>Create your first API key</strong> to start using the models. <a href="/keys">Go to API keys →</a>
+    <strong data-icon="bolt">Create your first API key</strong> to start using the models. <a href="/keys">Go to API keys →</a>
   </section>
   <section>
-    <h2>Your usage</h2>
+    <h2 data-icon="activity">Your usage</h2>
     <p class="hint">Counted per day (UTC). "Answered" counts successful replies; "provider errors" are attempts that failed and were passed to the next provider.</p>
     <div class="tiles" id="tiles"></div>
     <div class="chart-wrap"><svg id="chart" role="img" aria-label="Tokens per day, last 30 days"></svg><div class="tip" id="tip"></div></div>
@@ -111,11 +132,11 @@
   </section>
   <div class="grid2">
     <section>
-      <h2>By provider · last 30 days</h2>
+      <h2 data-icon="server">By provider · last 30 days</h2>
       <table><thead><tr><th>Provider</th><th class="num">Answered</th><th class="num">Errors</th><th class="num">Tokens</th></tr></thead><tbody id="providers"></tbody></table>
     </section>
     <section>
-      <h2>By key · last 30 days</h2>
+      <h2 data-icon="key">By key · last 30 days</h2>
       <table><thead><tr><th>Key</th><th class="num">Answered</th><th class="num">Tokens</th></tr></thead><tbody id="by-key"></tbody></table>
       <p class="hint" style="margin-top:10px"><a href="/keys">Manage keys →</a></p>
     </section>
@@ -126,23 +147,23 @@
 <main id="view-keys" hidden>
   <div class="pagehead"><h1>API keys</h1></div>
   <section>
-    <h2>Your keys</h2>
+    <h2 data-icon="key">Your keys</h2>
     <p class="hint">Use a key as the Bearer token / API key. Each key is shown once when you create it; only a fingerprint of it is stored.</p>
     <form class="row" id="key-form">
       <div class="grow"><label for="key-name">Key name</label><input id="key-name" placeholder="e.g. Hermes laptop" maxlength="60"></div>
-      <button class="primary" type="submit">Create key</button>
+      <button class="primary" type="submit" data-icon="plus">Create key</button>
     </form>
     <div class="newkey" id="newkey" hidden>
       <strong>Copy your new key now.</strong> You won't be able to see it again.
       <div class="k" id="newkey-value"></div>
-      <button id="copy-key">Copy</button> <button id="hide-key">Done</button>
+      <button id="copy-key" data-icon="copy">Copy</button> <button id="hide-key" data-icon="check">Done</button>
     </div>
     <div class="error" id="key-error" hidden></div>
     <table style="margin-top:12px"><thead><tr><th>Name</th><th>Key</th><th>Created</th><th>Last used</th><th class="num">Tokens (30 days)</th><th></th></tr></thead>
       <tbody id="keys"></tbody></table>
   </section>
   <section>
-    <h2>How to use</h2>
+    <h2 data-icon="book">How to use</h2>
     <dl>
       <dt>Base URL</dt><dd><code id="base-v1"></code> <span class="hint">(apps that add <code>/v1</code> themselves, like Hermes "OpenAI Compatible": <code id="base"></code>)</span></dd>
       <dt>API key</dt><dd>one of your keys above</dd>
@@ -154,11 +175,42 @@
   </section>
 </main>
 
+<!-- /providers -->
+<main id="view-providers" hidden>
+  <div class="pagehead"><h1>Provider keys</h1><span class="hint">Add your own Gemini, Groq, OpenRouter or Ollama key to the shared pool</span></div>
+  <section>
+    <h2 data-icon="users">Shared pool</h2>
+    <p class="hint">Keys everyone has added. Each request rotates over the keys of a provider; when one is out of quota, the next key takes over before moving to another provider.</p>
+    <div class="pool" id="pool"></div>
+  </section>
+  <section>
+    <h2 data-icon="plus">Add a provider key</h2>
+    <p class="note"><strong>Your key will be used for everyone's requests</strong>, not just yours. Use a free-tier key: on a paid account, other people's requests would cost you money. You can pause or remove it any time.</p>
+    <form id="pk-form">
+      <label>Provider</label>
+      <div class="choices" id="pk-choices"></div>
+      <div class="row">
+        <div class="grow"><label for="pk-key" data-icon="key">API key</label><input id="pk-key" type="password" autocomplete="off" spellcheck="false" placeholder="paste the key" required></div>
+        <div class="grow"><label for="pk-label">Label (optional)</label><input id="pk-label" maxlength="60" placeholder="e.g. my free Groq key"></div>
+        <button class="primary" type="submit" id="pk-submit" data-icon="plus">Check and add</button>
+      </div>
+      <div class="error" id="pk-error" hidden></div>
+      <div class="ok-msg" id="pk-ok" hidden></div>
+      <p class="hint" style="margin-top:10px" data-icon="lock">The key is checked with one test call, then stored encrypted. Only its last 4 characters are ever shown again.</p>
+    </form>
+  </section>
+  <section>
+    <h2 data-icon="plug">Your provider keys</h2>
+    <table><thead><tr><th>Provider</th><th>Key</th><th>Status</th><th class="num">Requests served</th><th class="num">Tokens served</th><th>Last used</th><th></th></tr></thead><tbody id="pk-list"></tbody></table>
+  </section>
+</main>
+
 <script src="/logs/nav.js"></script>
 <script>
 const $ = (id) => document.getElementById(id);
 const SVG = "http://www.w3.org/2000/svg";
 const NAMES = { gemini: "Gemini", groq: "Groq", openrouter: "OpenRouter", ollama: "Ollama Cloud", embed: "Embeddings" };
+const WHERE = { gemini: "aistudio.google.com/apikey", groq: "console.groq.com/keys", openrouter: "openrouter.ai/keys", ollama: "ollama.com/settings/keys" };
 const fmtNum = (n) => Number(n || 0).toLocaleString();
 const fmtDate = (ts) => (ts ? new Date(ts).toLocaleString(undefined, { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "never");
 function el(tag, attrs = {}, text) {
@@ -182,10 +234,12 @@ async function call(method, path, body) {
 
 // ---- which page: /login, /signup, /dashboard, /keys (the Worker already redirected by login state) ----
 const PAGE = location.pathname.replace(/\/+$/, "") || "/login";
-const VIEW = PAGE === "/keys" ? "keys" : PAGE === "/dashboard" ? "dashboard" : "auth";
+const VIEW = { "/keys": "keys", "/dashboard": "dashboard", "/providers": "providers" }[PAGE] || "auth";
 $("nav").dataset.current = VIEW === "auth" ? "" : VIEW;
-for (const v of ["auth", "dashboard", "keys"]) $("view-" + v).hidden = v !== VIEW;
-document.title = { auth: PAGE === "/signup" ? "Create account" : "Log in", dashboard: "Dashboard", keys: "API keys" }[VIEW] + " · Free LLM API";
+for (const v of ["auth", "dashboard", "keys", "providers"]) $("view-" + v).hidden = v !== VIEW;
+document.title = { auth: PAGE === "/signup" ? "Create account" : "Log in", dashboard: "Dashboard", keys: "API keys", providers: "Provider keys" }[VIEW] + " · LLM proxy";
+for (const e of document.querySelectorAll("[data-icon]")) e.insertAdjacentHTML("afterbegin", icon(e.dataset.icon) + " ");
+$("hero-logo").innerHTML = logoSVG(60);
 
 function nextPage() {
   const n = new URLSearchParams(location.search).get("next") || "";
@@ -280,7 +334,12 @@ function renderUsage(u) {
   }
   const sum = (list, f) => list.reduce((a, d) => a + f(d), 0);
   const last7 = days.slice(-7), today = days[days.length - 1];
-  const tile = (label, value, sub) => { const t = el("div", { class: "tile" }); t.append(el("div", { class: "label" }, label), el("div", { class: "value" }, value), el("div", { class: "sub" }, sub)); return t; };
+  const TILE_ICONS = { Today: "clock", "Last 7 days": "activity", "Last 30 days": "dashboard", "All time": "coins" };
+  const tile = (label, value, sub) => {
+    const t = el("div", { class: "tile" }); const l = el("div", { class: "label" });
+    l.innerHTML = icon(TILE_ICONS[label] || "activity", 14); l.append(label);
+    t.append(l, el("div", { class: "value" }, value), el("div", { class: "sub" }, sub)); return t;
+  };
   $("tiles").replaceChildren(
     tile("Today", fmtNum(today.tin + today.tout) + " tokens", fmtNum(today.requests) + " answered"),
     tile("Last 7 days", fmtNum(sum(last7, (d) => d.tin + d.tout)) + " tokens", fmtNum(sum(last7, (d) => d.requests)) + " answered"),
@@ -295,7 +354,8 @@ function renderUsage(u) {
   if (!u.by_provider.length) { const tr = el("tr"); tr.append(el("td", { colspan: 4, class: "hint" }, "No requests yet.")); tb.append(tr); }
   for (const p of u.by_provider) {
     const tr = el("tr");
-    tr.append(el("td", {}, NAMES[p.provider] || p.provider), el("td", { class: "num" }, fmtNum(p.requests)), el("td", { class: "num" }, fmtNum(p.failed)), el("td", { class: "num" }, fmtNum((p.tokens_in || 0) + (p.tokens_out || 0))));
+    const name = el("td"); name.innerHTML = providerBadge(p.provider, 20); name.append(" " + (NAMES[p.provider] || p.provider));
+    tr.append(name, el("td", { class: "num" }, fmtNum(p.requests)), el("td", { class: "num" }, fmtNum(p.failed)), el("td", { class: "num" }, fmtNum((p.tokens_in || 0) + (p.tokens_out || 0))));
     tb.append(tr);
   }
 }
@@ -344,8 +404,78 @@ function fillSnippets(key) {
   $("py").textContent = `from openai import OpenAI\nclient = OpenAI(base_url="${location.origin}/v1", api_key="${k}")\nprint(client.chat.completions.create(model="auto-chat",\n      messages=[{"role": "user", "content": "Hello"}]).choices[0].message.content)`;
 }
 
+// ---- provider keys (/providers) ----
+let pkChoicesBuilt = false;
+function buildChoices() {
+  if (pkChoicesBuilt) return; pkChoicesBuilt = true;
+  for (const [i, p] of ["gemini", "groq", "openrouter", "ollama"].entries()) {
+    const lab = el("label", { class: "choice" });
+    const r = el("input", { type: "radio", name: "pk-provider", value: p }); if (!i) r.checked = true;
+    const txt = el("span"); txt.innerHTML = providerBadge(p, 22);
+    const words = el("span"); words.append(el("div", {}, NAMES[p])); words.append(el("div", { class: "hint", style: "margin:0;font-size:11px" }, WHERE[p]));
+    lab.append(r, txt, words); $("pk-choices").append(lab);
+  }
+}
+function statusOf(k) {
+  if (k.paused) return ["paused", "st-paused"];
+  if (k.status === "invalid") return ["rejected", "st-invalid"];
+  return ["active", "st-active"];
+}
+function actionBtn(label, ic, cls, fn) { const b = el("button", cls ? { class: cls } : {}); withIcon(b, ic, label); b.onclick = fn; return b; }
+async function pkAction(id, what, confirmText) {
+  if (confirmText && !confirm(confirmText)) return;
+  try { const r = await call("POST", `/api/provider-keys/${id}/${what}`, {}); if (r.note) alert(r.note); }
+  catch (err) { alert(err.message); }
+  load();
+}
+function renderProviders(d) {
+  buildChoices();
+  const counts = new Map(d.pool.map((p) => [p.provider, p]));
+  $("pool").replaceChildren(...["gemini", "groq", "openrouter", "ollama"].map((p) => {
+    const c = counts.get(p) || {}; const card = el("div", { class: "pcard" });
+    card.insertAdjacentHTML("afterbegin", providerBadge(p, 34));
+    const t = el("div"); t.append(el("div", { class: "t" }, NAMES[p]),
+      el("div", { class: "s" }, c.keys ? `${c.keys} shared key${c.keys > 1 ? "s" : ""} from ${c.contributors} user${c.contributors > 1 ? "s" : ""}` : "No shared keys yet"),
+      el("div", { class: "s" }, c.keys ? `${fmtNum(c.requests)} requests · ${fmtNum(c.tokens)} tokens served` : "Be the first to add one"));
+    card.append(t); return card;
+  }));
+  if (!d.encryption_ready) { $("pk-error").textContent = "Adding keys isn't switched on for this server yet."; $("pk-error").hidden = false; $("pk-submit").disabled = true; }
+  const tb = $("pk-list"); tb.replaceChildren();
+  if (!d.keys.length) { const tr = el("tr"); tr.append(el("td", { colspan: 7, class: "hint" }, "You haven't added any provider keys yet.")); tb.append(tr); return; }
+  for (const k of d.keys) {
+    const tr = el("tr"); const [stText, stCls] = statusOf(k);
+    const prov = el("td"); prov.innerHTML = providerBadge(k.provider, 22); prov.append(" " + NAMES[k.provider] + (k.label ? " · " + k.label : ""));
+    const st = el("td"); st.append(el("span", { class: "st " + stCls }, stText));
+    if (k.last_error && k.status === "invalid") st.append(el("div", { class: "err-line" }, k.last_error));
+    const act = el("td", { class: "actions" });
+    if (k.status === "invalid") act.append(actionBtn("Check again", "refresh", "", () => pkAction(k.id, "recheck")));
+    else act.append(k.paused ? actionBtn("Resume", "play", "", () => pkAction(k.id, "resume")) : actionBtn("Pause", "pause", "", () => pkAction(k.id, "pause")));
+    act.append(actionBtn("Remove", "trash", "danger", () => pkAction(k.id, "remove", `Remove your ${NAMES[k.provider]} key …${k.hint}? It is deleted from the pool.`)));
+    tr.append(prov, el("td", { class: "mono" }, "…" + k.hint), st, el("td", { class: "num" }, fmtNum(k.requests)), el("td", { class: "num" }, fmtNum(k.tokens)), el("td", {}, fmtDate(k.last_used)), act);
+    tb.append(tr);
+  }
+}
+$("pk-form").onsubmit = async (e) => {
+  e.preventDefault();
+  $("pk-error").hidden = true; $("pk-ok").hidden = true; $("pk-submit").disabled = true;
+  const provider = document.querySelector("input[name=pk-provider]:checked")?.value;
+  try {
+    const r = await call("POST", "/api/provider-keys", { provider, key: $("pk-key").value, label: $("pk-label").value });
+    $("pk-key").value = ""; $("pk-label").value = "";
+    $("pk-ok").textContent = `Added your ${NAMES[provider]} key to the shared pool. Thank you!` + (r.note ? " " + r.note : "");
+    $("pk-ok").hidden = false;
+    load();
+  } catch (err) { $("pk-error").textContent = err.message; $("pk-error").hidden = false; }
+  finally { $("pk-submit").disabled = false; }
+};
+
 async function load() {
   if (VIEW === "auth") return;
+  if (VIEW === "providers") {
+    try { renderProviders(await call("GET", "/api/provider-keys")); }
+    catch (err) { if (err.status === 401) location.href = "/login?next=/providers"; else console.error(err); }
+    return;
+  }
   try {
     const me = await call("GET", "/api/me");
     if (VIEW === "dashboard") {
