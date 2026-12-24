@@ -54,6 +54,10 @@
   .newkey .k { font: 13px var(--mono); word-break: break-all; margin: 6px 0 8px; }
   .badge { font: 600 11px var(--mono); padding: 1px 7px; border-radius: 999px; }
   .b-ok { color: var(--ok); background: var(--ok-bg); } .b-off { color: var(--muted); background: var(--bg); }
+  .limrow { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
+  .limbar { height: 8px; border-radius: 4px; background: var(--line); margin: 8px 0 4px; overflow: hidden; }
+  .limbar > div { height: 100%; border-radius: 4px; background: var(--accent); width: 0; }
+  .limbar > div.full { background: var(--fail); }
   .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
   .tile { border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; }
   .tile .label { font-size: 12px; color: var(--muted); }
@@ -131,6 +135,12 @@
   </section>
   <section class="callout" id="no-keys" hidden>
     <strong data-icon="bolt">Create your first API key</strong> to start using the models. <a href="/keys">Go to API keys →</a>
+  </section>
+  <section id="limits" hidden>
+    <h2 data-icon="clock">Your limits</h2>
+    <div class="limrow"><span id="lim-tokens-text"></span><span class="hint" id="lim-rpm-text" style="margin:0"></span></div>
+    <div class="limbar" id="lim-bar"><div id="lim-fill"></div></div>
+    <p class="hint" id="lim-note"></p>
   </section>
   <section>
     <h2 data-icon="activity">Your usage</h2>
@@ -333,6 +343,24 @@ function renderByKey(keys, byKey) {
   }
 }
 
+let LIMITS = null;
+function renderLimits(l) {
+  const box = $("limits");
+  if (!l) { box.hidden = true; return; }
+  box.hidden = false;
+  const pct = l.tokens_day ? Math.min(100, Math.round((l.tokens_today / l.tokens_day) * 100)) : 0;
+  $("lim-tokens-text").textContent = l.tokens_day
+    ? `${fmtNum(l.tokens_today)} of ${fmtNum(l.tokens_day)} tokens used today (${pct}%)`
+    : `${fmtNum(l.tokens_today)} tokens used today · no daily limit`;
+  $("lim-bar").hidden = !l.tokens_day;
+  $("lim-fill").style.width = pct + "%";
+  $("lim-fill").classList.toggle("full", pct >= 100);
+  $("lim-rpm-text").textContent = l.rpm ? `Up to ${fmtNum(l.rpm)} requests per minute` : "No per-minute limit";
+  $("lim-note").textContent = l.tokens_day && pct >= 100
+    ? "You reached today's limit: requests are refused with a 429 error until 00:00 UTC."
+    : "Over a limit, requests get a 429 error: the daily one resets at 00:00 UTC, the per-minute one after a few seconds. Need more? Ask the admin.";
+}
+
 function renderUsage(u) {
   const byDay = new Map(u.days.map((d) => [d.day, d]));
   const days = [];
@@ -350,7 +378,7 @@ function renderUsage(u) {
     t.append(l, el("div", { class: "value" }, value), el("div", { class: "sub" }, sub)); return t;
   };
   $("tiles").replaceChildren(
-    tile("Today", fmtNum(today.tin + today.tout) + " tokens", fmtNum(today.requests) + " answered"),
+    tile("Today", fmtNum(today.tin + today.tout) + " tokens", fmtNum(today.requests) + " answered" + (LIMITS && LIMITS.tokens_day ? ` · limit ${fmtNum(LIMITS.tokens_day)}` : "")),
     tile("Last 7 days", fmtNum(sum(last7, (d) => d.tin + d.tout)) + " tokens", fmtNum(sum(last7, (d) => d.requests)) + " answered"),
     tile("Last 30 days", fmtNum(sum(days, (d) => d.tin + d.tout)) + " tokens", fmtNum(sum(days, (d) => d.requests)) + " answered"),
     tile("All time", fmtNum((u.total.tokens_in || 0) + (u.total.tokens_out || 0)) + " tokens", fmtNum(u.total.requests) + " answered"),
@@ -501,6 +529,7 @@ async function load() {
       $("hello").textContent = "Signed in as " + (me.user.name ? me.user.name + " · " : "") + me.user.email;
       $("no-keys").hidden = me.keys.some((k) => !k.revoked_at);
       if (document.activeElement !== $("display-name")) $("display-name").value = me.user.name || "";
+      LIMITS = me.limits || null; renderLimits(LIMITS);
       renderUsage(me.usage); renderByKey(me.keys, me.usage.by_key);
     } else {
       renderKeys(me.keys, me.usage.by_key);

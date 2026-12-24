@@ -21,3 +21,9 @@ database_id = "39a896c3-488f-48f5-a62e-df9e6e0ec961"
 type = "Text"
 globs = ["**/*.html", "**/pages/*.js"]
 fallthrough = false
+
+# Default traffic limits for every user (the master key is never limited). 0 = no limit.
+# Each user can get their own limits on /admin.
+[vars]
+DEFAULT_DAILY_TOKENS = "200000"   # tokens (in + out) per user per UTC day
+DEFAULT_RPM = "20"                # requests per user per minute

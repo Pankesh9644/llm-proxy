@@ -3,7 +3,8 @@ import DASHBOARD_HTML from "../../pages/dashboard.html";
 import FRIENDLY_JS from "../../pages/friendly.js"; // imported as text (see wrangler.toml)
 import NAV_JS from "../../pages/nav.js";
 import APP_HTML from "./app.html"; // sign-up / log-in / API keys / usage page for users
-import { handleAccount, lookupKey, usageStatements, adminUsers, setUserDisabled, sameSite, sessionUser } from "./accounts.js";
+import { handleAccount, lookupKey, usageStatements, adminUsers, setUserDisabled, setUserLimits, sameSite, sessionUser } from "./accounts.js";
+import { checkLimits, tickStatements, defaultLimits, parseLimit } from "./limits.js";
 import { loadPool, poolStatements, handlePoolApi, adminPool, adminSetPaused } from "./pool.js";
 
 // OpenAI-compatible LLM proxy on Cloudflare Workers (free plan).
@@ -164,7 +165,7 @@ function emit(level, message, fields = {}) {
 }
 
 async function flushLogs(env) {
-  if (!env.LOGS_DB || !LOG_BUFFER.length) return;
+  if (!env.LOGS_DB || !LOG_BUFFER.length) return; // counted requests (ticks) always come with log lines
   const rows = LOG_BUFFER.splice(0, LOG_BUFFER.length);
   try {
     const stmt = env.LOGS_DB.prepare(
@@ -173,7 +174,7 @@ async function flushLogs(env) {
     const batch = rows.map((r) =>
       stmt.bind(r.ts, r.level, r.provider ?? null, r.model ?? null, r.seconds ?? null, r.tokens_in ?? null, r.tokens_out ?? null, r.message, r.user_id ?? null, r.pool_key_id ?? null),
     );
-    batch.push(...usageStatements(env.LOGS_DB, rows), ...poolStatements(env.LOGS_DB, rows));
+    batch.push(...usageStatements(env.LOGS_DB, rows), ...poolStatements(env.LOGS_DB, rows), ...tickStatements(env.LOGS_DB));
     if (Math.random() < 0.02) batch.push(env.LOGS_DB.prepare("DELETE FROM logs WHERE ts < ?").bind(Date.now() - LOG_RETENTION_MS));
     await env.LOGS_DB.batch(batch);
   } catch (err) {
@@ -701,7 +702,7 @@ async function handleLogsApi(request, env, url, path) {
     ).bind(Math.trunc(off), Date.now() - 24 * 3600 * 1000).all();
     return json(200, { rows: results }, NO_STORE);
   }
-  if (path === "/logs/api/users" && request.method === "GET") return json(200, await adminUsers(env.LOGS_DB), NO_STORE);
+  if (path === "/logs/api/users" && request.method === "GET") return json(200, { ...(await adminUsers(env.LOGS_DB)), defaults: defaultLimits(env) }, NO_STORE);
   if (path === "/logs/api/pool" && request.method === "GET") return json(200, await adminPool(env.LOGS_DB), NO_STORE);
   const poolToggle = path.match(/^\/logs\/api\/pool\/(\d+)$/);
   if (poolToggle && request.method === "POST") {
@@ -714,7 +715,13 @@ async function handleLogsApi(request, env, url, path) {
   if (toggle && request.method === "POST") {
     if (!sameSite(request)) return json(403, { error: "Cross-site request refused" });
     const body = await request.json().catch(() => ({}));
-    const found = await setUserDisabled(env.LOGS_DB, Number(toggle[1]), Boolean(body.disabled));
+    let found;
+    if ("token_limit" in body || "rpm_limit" in body) {
+      // Limits: null = default, 0 = no limit.
+      const t = parseLimit(body.token_limit, 1_000_000_000), r = parseLimit(body.rpm_limit, 100_000);
+      if (!t.ok || !r.ok) return json(400, { error: "Limits must be whole numbers of 0 or more (0 = no limit), or empty for the default." });
+      found = await setUserLimits(env.LOGS_DB, Number(toggle[1]), t.value, r.value);
+    } else found = await setUserDisabled(env.LOGS_DB, Number(toggle[1]), Boolean(body.disabled));
     return found ? json(200, { ok: true }, NO_STORE) : json(404, { error: "User not found" });
   }
   return openaiError(404, `No route for ${path}`, "invalid_request_error");
@@ -742,6 +749,15 @@ export default {
     if (!who) return openaiError(401, "Invalid or missing API key. Log in and create your own key at " + new URL(request.url).origin + "/keys", "authentication_error");
 
     if (request.method === "GET" && path === "/status") return status(env);
+    if (request.method === "POST" && /^\/(v1\/)?(chat\/completions|embeddings)$/.test(path)) {
+      // Per-user limits (tokens per day, requests per minute). The master key is never limited.
+      const over = await checkLimits(env, who).catch((err) => (console.log(`[llm-request] limit check failed: ${err.message}`), null));
+      if (over) {
+        emit("QUOTA", over.log, whoFields(who));
+        ctx.waitUntil(flushLogs(env));
+        return json(429, { error: { message: over.message, type: "rate_limit_exceeded", code: over.code } }, over.headers);
+      }
+    }
     if (request.method === "POST" && (path === "/v1/embeddings" || path === "/embeddings")) {
       const res = await embeddings(request, env, who, ctx);
       ctx.waitUntil(flushLogs(env));

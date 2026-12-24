@@ -49,10 +49,22 @@ npx wrangler secret put ADMIN_EMAILS   # e.g. you@example.com,teammate@example.c
 
 - **Sign up and keys.** Users open the Worker's home page (`/`), create an account with email and password, and create API keys (`sk-llm-…`). A key is shown once; only its SHA-256 is stored. Users can revoke keys.
 - **Usage.** Each user sees their tokens and answered requests per day (last 30 days), per key and per provider.
-- **Admin.** `/admin` lists every user with tokens today, last 7 and 30 days and all time, keys and last use, and can disable or re-enable a user. `/logs` shows who each request was for.
+- **Admin.** `/admin` lists every user with tokens today, last 7 and 30 days and all time, keys and last use, and can set a user's limits and disable or re-enable a user. `/logs` shows who each request was for.
 - **Master key.** Still works on `/v1/*`; its usage appears as "Owner (master key)".
 - **Security.** Passwords are hashed with PBKDF2-SHA256 (100,000 iterations). Session cookies are `HttpOnly`, `Secure`, `SameSite=Lax`. State-changing calls must be JSON from the site's own origin. Sign-ups and failed log-ins are limited to 20 per IP per 15 minutes. A revoked key or disabled user stops working at once on the instance that handled it, and within a minute on others.
-- **Limits.** None per user: everyone shares the providers' free quotas. Usage is counted per UTC day and kept permanently; raw log lines are kept 3 days.
+- **Limits.** Every user gets a daily token limit (input + output, per UTC day) and a requests-per-minute limit, 200,000 tokens and 20 requests by default. See [Traffic limits](#traffic-limits). Usage is counted per UTC day and kept permanently; raw log lines are kept 3 days.
+
+## Traffic limits
+
+Limits apply to `/v1/chat/completions` and `/v1/embeddings` for users' own keys (`sk-llm-…`). The master key is never limited.
+
+- **Defaults** are `DEFAULT_DAILY_TOKENS` and `DEFAULT_RPM` in `cloudflare-worker/wrangler.toml` (`0` = no limit). Change them and deploy.
+- **Per user:** on `/admin`, **Limits** next to a user sets their own values. Empty means the default and `0` means no limit. The change takes effect within a minute.
+- **Over a limit**, the request gets HTTP 429 in OpenAI's error format, and `/logs` shows "Request refused". The headers are:
+  - daily limit: `Retry-After` (seconds to 00:00 UTC) and `x-should-retry: false`, so OpenAI SDKs and LangChain stop retrying;
+  - per-minute limit: `Retry-After` of a few seconds, so clients retry by themselves.
+- **How it counts.** Tokens come from the daily usage table, so the request that crosses the limit still finishes and the next one is refused. Requests per minute are counted in D1 (`request_ticks`, shared by all Cloudflare instances) and in memory on each instance; a burst spread over several instances within a second or two can pass the limit by a few requests.
+- Users see their limit and today's use under **Your limits** on `/dashboard`.
 
 ## Shared provider keys (Cloudflare Worker)
 
@@ -108,7 +120,7 @@ npx wrangler login
 # Create your own storage, then put the printed IDs in wrangler.toml
 npx wrangler kv namespace create LLM_STATE
 npx wrangler d1 create llm-logs
-npx wrangler d1 migrations apply llm-logs --remote   # creates the log, user, key and usage tables
+npx wrangler d1 migrations apply llm-logs --remote   # creates the log, user, key, usage and limit tables
 
 # Secrets
 npx wrangler secret put MASTER_KEY          # the key clients will use
@@ -132,7 +144,7 @@ Worker routes:
 | `GET /v1/models` | Model list |
 | `GET /status` | Provider availability |
 | `GET /logs` | Live logs, plain English (public) |
-| `GET /admin` | Proxy overview and per-user usage (admins) |
+| `GET /admin` | Proxy overview, per-user usage and limits (admins) |
 | `GET /health` | Health check, no key needed |
 
 ## Use it from a client
@@ -164,9 +176,10 @@ In any app with an "OpenAI Compatible" provider setting, use the proxy URL as th
 | `pages/` | Logs page, overview page (`/admin` on the Worker, `/dashboard` on Docker), shared `friendly.js` and `nav.js` (navigation, logo, icons) |
 | `cloudflare-worker/src/index.js` | Worker: routing, fallback, logs |
 | `cloudflare-worker/src/accounts.js` | Sign-up, log-in, sessions, API keys, usage |
+| `cloudflare-worker/src/limits.js` | Per-user limits: tokens per day, requests per minute |
 | `cloudflare-worker/src/pool.js` | Shared provider keys: encryption, checks, pool for routing |
 | `cloudflare-worker/src/app.html` | Users' pages: log in / sign up, dashboard, API keys |
-| `cloudflare-worker/migrations/` | D1 tables: logs, users, sessions, keys, daily usage |
+| `cloudflare-worker/migrations/` | D1 tables: logs, users, sessions, keys, daily usage, provider keys, limits |
 
 ## Security
 

@@ -1,3 +1,4 @@
+import { limitsFor } from "./limits.js";
 // User accounts for the proxy: sign-up / log-in (email + password), sessions (cookie), personal
 // API keys, and per-day usage. Everything lives in the D1 database bound as LOGS_DB.
 //
@@ -114,10 +115,10 @@ export async function lookupKey(db, key, ctx) {
   const hit = KEY_CACHE.get(hash);
   if (hit && hit.until > now) return hit.who;
   const row = await db.prepare(
-    `SELECT k.id AS key_id, k.user_id, u.email, k.last_used FROM api_keys k JOIN users u ON u.id = k.user_id
+    `SELECT k.id AS key_id, k.user_id, u.email, u.token_limit, u.rpm_limit, k.last_used FROM api_keys k JOIN users u ON u.id = k.user_id
       WHERE k.key_hash = ? AND k.revoked_at IS NULL AND u.disabled = 0`,
   ).bind(hash).first();
-  const who = row ? { user_id: row.user_id, key_id: row.key_id, email: row.email } : null;
+  const who = row ? { user_id: row.user_id, key_id: row.key_id, email: row.email, token_limit: row.token_limit, rpm_limit: row.rpm_limit } : null;
   KEY_CACHE.set(hash, { who, until: now + (who ? KEY_CACHE_MS : 15_000) });
   if (KEY_CACHE.size > 5000) KEY_CACHE.delete(KEY_CACHE.keys().next().value);
   // "Last used" is updated at most every 5 minutes per key, off the request path.
@@ -225,7 +226,11 @@ export async function handleAccount(request, env, path) {
     const keys = await db.prepare(
       "SELECT id, name, prefix, created_at, last_used, revoked_at FROM api_keys WHERE user_id = ? ORDER BY revoked_at IS NOT NULL, created_at DESC",
     ).bind(user.id).all();
-    return json(200, { user, keys: keys.results, usage: await userUsage(db, user.id) });
+    const row = await db.prepare("SELECT token_limit, rpm_limit FROM users WHERE id = ?").bind(user.id).first();
+    const usage = await userUsage(db, user.id);
+    const t = usage.days.find((d) => d.day === usage.today);
+    const limits = { ...limitsFor(row || {}, env), tokens_today: t ? (t.tokens_in || 0) + (t.tokens_out || 0) : 0 };
+    return json(200, { user, keys: keys.results, usage, limits });
   }
 
   if (method === "POST" && path === "/api/me") {
@@ -276,7 +281,7 @@ export async function adminUsers(db) {
       COALESCE(SUM(d.tokens_in + d.tokens_out), 0) AS tokens_total`;
   const [users, owner, daily] = await Promise.all([
     db.prepare(
-      `SELECT u.id, u.email, u.name, u.created_at, u.last_login, u.disabled,
+      `SELECT u.id, u.email, u.name, u.created_at, u.last_login, u.disabled, u.token_limit, u.rpm_limit,
               (SELECT COUNT(*) FROM api_keys k WHERE k.user_id = u.id AND k.revoked_at IS NULL) AS keys,
               (SELECT MAX(last_used) FROM api_keys k WHERE k.user_id = u.id) AS last_used, ${sums}
          FROM users u LEFT JOIN usage_daily d ON d.user_id = u.id
@@ -289,6 +294,13 @@ export async function adminUsers(db) {
     ).bind(d30).all(),
   ]);
   return { today, users: users.results, owner, daily: daily.results };
+}
+
+// Admin: a user's own limits (null = default, 0 = no limit). Cached keys pick them up within KEY_CACHE_MS.
+export async function setUserLimits(db, id, tokenLimit, rpmLimit) {
+  const res = await db.prepare("UPDATE users SET token_limit = ?, rpm_limit = ? WHERE id = ?").bind(tokenLimit, rpmLimit, id).run();
+  KEY_CACHE.clear();
+  return res.meta.changes > 0;
 }
 
 export async function setUserDisabled(db, id, disabled) {

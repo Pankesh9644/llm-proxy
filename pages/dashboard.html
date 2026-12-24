@@ -74,6 +74,18 @@
   #users .who small { display: block; color: var(--muted); font-size: 12px; }
   #users button { font: inherit; font-size: 12px; padding: 3px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); cursor: pointer; }
   #users tr.off td { color: var(--muted); }
+  #users td.lim small { display: block; color: var(--muted); font-size: 11px; }
+  #users td.over { color: var(--fail); font-weight: 600; }
+  #users td .act { display: flex; gap: 6px; }
+  #limits-dlg { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--text); padding: 18px 20px; max-width: 420px; }
+  #limits-dlg::backdrop { background: rgba(0,0,0,.35); }
+  #limits-dlg h3 { margin: 0 0 4px; font-size: 16px; }
+  #limits-dlg label { display: block; font-size: 13px; margin-top: 12px; }
+  #limits-dlg input { font: inherit; width: 100%; box-sizing: border-box; margin-top: 4px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg, var(--panel)); color: var(--text); }
+  #limits-dlg .hint { font-size: 12px; color: var(--muted); }
+  #limits-dlg .btns { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; }
+  #limits-dlg button { font: inherit; font-size: 13px; padding: 5px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); cursor: pointer; }
+  #limits-dlg button.primary { background: var(--accent, #6d5efc); border-color: transparent; color: #fff; }
   #pool td, #pool th { white-space: nowrap; }
   #pool td.err { white-space: normal; max-width: 320px; color: var(--muted); font-size: 12px; }
   #pool button { font: inherit; font-size: 12px; padding: 3px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); cursor: pointer; }
@@ -106,10 +118,23 @@
     <div class="scroll-x">
     <table id="users"><thead><tr>
       <th>User</th><th>Joined</th><th class="num">Keys</th><th>Last used</th>
-      <th class="num">Tokens today</th><th class="num">Tokens 7 days</th><th class="num">Tokens 30 days</th><th class="num">Answered 30 days</th><th class="num">Errors 30 days</th><th class="num">Tokens all time</th><th></th>
+      <th class="num">Tokens today</th><th class="num">Daily limit</th><th class="num">Per minute</th><th class="num">Tokens 7 days</th><th class="num">Tokens 30 days</th><th class="num">Answered 30 days</th><th class="num">Errors 30 days</th><th class="num">Tokens all time</th><th></th>
     </tr></thead><tbody></tbody></table>
     </div>
+    <p class="sub" id="limits-note"></p>
   </section>
+
+  <dialog id="limits-dlg">
+    <form method="dialog" id="limits-form">
+      <h3>Traffic limits</h3>
+      <div class="hint" id="limits-who"></div>
+      <label>Tokens per day (UTC)<input id="lim-tokens" inputmode="numeric" placeholder="default"></label>
+      <label>Requests per minute<input id="lim-rpm" inputmode="numeric" placeholder="default"></label>
+      <p class="hint">Leave empty to use the default. 0 = no limit. Takes effect within a minute.</p>
+      <div class="hint" id="limits-err" style="color:var(--fail)"></div>
+      <div class="btns"><button value="cancel" formnovalidate>Cancel</button><button value="save" class="primary" id="lim-save">Save</button></div>
+    </form>
+  </dialog>
 
   <section id="pool-section" hidden>
     <h2 data-icon="plug">Shared provider keys</h2>
@@ -322,6 +347,9 @@ function users(data) {
   $("users-section").hidden = false;
   const active = data.users.filter((u) => u.requests_today > 0).length;
   $("users-sub").textContent = `${fmtNum(data.users.length)} signed up · ${fmtNum(active)} used it today · days are UTC`;
+  const D = data.defaults || { tokens_day: 0, rpm: 0 };
+  const limText = (n) => (n ? fmtNum(n) : "No limit");
+  $("limits-note").textContent = `Default limits for every user: ${D.tokens_day ? fmtNum(D.tokens_day) + " tokens a day" : "no daily token limit"}, ${D.rpm ? D.rpm + " requests a minute" : "no per-minute limit"}. A user over a limit gets a 429 error until it resets. Your master key is never limited.`;
   const q = $("user-q").value.trim().toLowerCase();
   const list = data.users.filter((u) => !q || (u.email + " " + (u.name || "")).toLowerCase().includes(q));
   const tb = document.querySelector("#users tbody");
@@ -331,9 +359,21 @@ function users(data) {
     const who = el("td", { class: "who" }, label);
     if (sub) who.append(el("small", {}, sub));
     tr.append(who, el("td", {}, owner ? "—" : fmtDay(u.created_at)), el("td", { class: "num" }, owner ? "—" : fmtNum(u.keys)), el("td", {}, owner ? "—" : fmtAgo(u.last_used)));
-    for (const v of [u.tokens_today, u.tokens_7d, u.tokens_30d, u.requests_30d, u.failed_30d, u.tokens_total]) tr.append(el("td", { class: "num" }, fmtNum(v || 0)));
+    const tl = owner ? 0 : u.token_limit ?? D.tokens_day, rl = owner ? 0 : u.rpm_limit ?? D.rpm;
+    const over = tl > 0 && (u.tokens_today || 0) >= tl;
+    const todayCell = el("td", { class: "num" + (over ? " over" : "") }, fmtNum(u.tokens_today || 0));
+    if (tl > 0) todayCell.title = `${Math.min(100, Math.round(((u.tokens_today || 0) / tl) * 100))}% of today's limit${over ? " (limit reached)" : ""}`;
+    const limCell = (n, custom) => { const c = el("td", { class: "num lim" }, owner ? "No limit" : limText(n)); if (!owner) c.append(el("small", {}, custom ? "custom" : "default")); return c; };
+    tr.append(todayCell, limCell(tl, u.token_limit != null), limCell(rl, u.rpm_limit != null));
+    for (const v of [u.tokens_7d, u.tokens_30d, u.requests_30d, u.failed_30d, u.tokens_total]) tr.append(el("td", { class: "num" }, fmtNum(v || 0)));
     const act = el("td");
+    const box = el("div", { class: "act" });
+    act.append(box);
     if (!owner) {
+      const lb = el("button", {}, "Limits");
+      lb.title = "Set this user's tokens per day and requests per minute";
+      lb.onclick = () => editLimits(u, D);
+      box.append(lb);
       const b = el("button", {}, u.disabled ? "Enable" : "Disable");
       b.title = u.disabled ? "Let this user log in and use their keys again" : "Block this user's log-in and all their keys";
       b.onclick = async () => {
@@ -342,14 +382,33 @@ function users(data) {
         if (!res.ok) alert("Could not update the user (" + res.status + ")");
         load();
       };
-      act.append(b);
+      box.append(b);
     }
     tr.append(act);
     return tr;
   };
   if (data.owner && data.owner.tokens_total) tb.append(row(data.owner, "Owner (master key)", "", true));
   for (const u of list) tb.append(row(u, u.email + (u.disabled ? " (disabled)" : ""), u.name || "", false));
-  if (!list.length) { const tr = el("tr"); tr.append(el("td", { colspan: 11, class: "empty" }, q ? "No user matches." : "No one has signed up yet.")); tb.append(tr); }
+  if (!list.length) { const tr = el("tr"); tr.append(el("td", { colspan: 13, class: "empty" }, q ? "No user matches." : "No one has signed up yet.")); tb.append(tr); }
+}
+
+function editLimits(u, D) {
+  const dlg = $("limits-dlg");
+  $("limits-who").textContent = u.email + (u.name ? ` (${u.name})` : "");
+  $("lim-tokens").value = u.token_limit ?? ""; $("lim-tokens").placeholder = `default: ${D.tokens_day ? fmtNum(D.tokens_day) : "no limit"}`;
+  $("lim-rpm").value = u.rpm_limit ?? ""; $("lim-rpm").placeholder = `default: ${D.rpm || "no limit"}`;
+  $("limits-err").textContent = "";
+  dlg.onclose = null;
+  $("limits-form").onsubmit = async (e) => {
+    if (e.submitter?.value !== "save") return;
+    e.preventDefault();
+    const val = (id) => { const v = $(id).value.replace(/[\s,_]/g, ""); return v === "" ? null : Number(v); };
+    const res = await fetch("/logs/api/users/" + u.id, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token_limit: val("lim-tokens"), rpm_limit: val("lim-rpm") }) });
+    if (!res.ok) { $("limits-err").textContent = (await res.json().catch(() => ({}))).error || "Could not save (" + res.status + ")"; return; }
+    dlg.close(); load();
+  };
+  dlg.showModal();
 }
 
 function pool(data) {

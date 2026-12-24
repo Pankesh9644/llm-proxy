@@ -8,7 +8,7 @@ const nice = (p) => {
   return (NAMES[name] || name) + (id ? ` (shared key #${id})` : "");
 };
 const num = (n) => Number(n).toLocaleString();
-const ICON = { OK: "✓", FAIL: "✗", SKIP: "↷", OUT: "⏸", BACK: "↺", LIMIT: "⛔", ROUTE: "→" };
+const ICON = { OK: "✓", FAIL: "✗", SKIP: "↷", OUT: "⏸", BACK: "↺", LIMIT: "⛔", QUOTA: "⏳", ROUTE: "→" };
 
 function errorText(msg) {
   const status = (msg.match(/status=(\d{3})/) || msg.match(/"code":\s*(\d{3})/) || [])[1];
@@ -32,7 +32,7 @@ function errorText(msg) {
 // Adds who made the request (Cloudflare Worker with user accounts) to answered/failed lines.
 function friendly(r) {
   const text = describe(r);
-  return r.user && (r.level === "OK" || r.level === "FAIL") ? `${text} · for ${r.user}` : text;
+  return r.user && (r.level === "OK" || r.level === "FAIL" || r.level === "QUOTA") ? `${text} · for ${r.user}` : text;
 }
 
 function describe(r) {
@@ -70,6 +70,13 @@ function describe(r) {
     }
     case "BACK": return `Trying ${nice(f(/^BACK\s+([\w#-]+)/))} again: its pause is over`;
     case "LIMIT": return `All providers are out of credits, request refused: ${m.replace(/^LIMIT\s+all providers out of credits:\s*/, "")}`;
+    case "QUOTA": {
+      const d = m.match(/daily token limit reached: (\d+) of (\d+)/);
+      if (d) return `Request refused: daily token limit reached (${num(d[1])} tokens used today, limit ${num(d[2])}; resets at 00:00 UTC)`;
+      const q = m.match(/(\d+) requests in the last minute \(limit (\d+)\)/);
+      if (q) return `Request refused: too many requests (limit ${num(q[2])} per minute)`;
+      return m.replace(/^QUOTA\s+/, "Request refused: ");
+    }
     case "ROUTE": {
       const order = (f(/order=(.*)$/) || "").split(" > ").map(nice).join(" → ");
       return `Auto routing: ${f(/tier=(\w+)/)} request (~${num(f(/input~(\d+)/) || 0)} tokens), trying ${order}`;
