@@ -155,6 +155,40 @@ function autoChain(body, who) {
   return TIERS[tier];
 }
 
+// ---- Request checks -----------------------------------------------------------------------
+const MAX_BODY_BYTES = 10 * 1024 * 1024; // larger bodies are refused before they're read
+const MAX_OUTPUT_TOKENS = 65_536; // max_tokens above this is lowered to it (no free model writes more)
+const MAX_MESSAGES = 5_000;
+const MAX_EMBED_INPUTS = 2_048;
+
+// Reads a JSON body within MAX_BODY_BYTES. Returns { body } or { error: Response }.
+async function readJson(request) {
+  const declared = Number(request.headers.get("Content-Length") || 0);
+  if (declared > MAX_BODY_BYTES) return { error: openaiError(413, `Request body too large (max ${MAX_BODY_BYTES / 1024 / 1024} MB).`, "invalid_request_error") };
+  const text = await request.text();
+  if (text.length > MAX_BODY_BYTES) return { error: openaiError(413, `Request body too large (max ${MAX_BODY_BYTES / 1024 / 1024} MB).`, "invalid_request_error") };
+  try {
+    const body = JSON.parse(text);
+    if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("not an object");
+    return { body };
+  } catch {
+    return { error: openaiError(400, "Request body must be a JSON object", "invalid_request_error") };
+  }
+}
+
+// Chat request checks: an error message, or null. Lowers max_tokens / max_completion_tokens to MAX_OUTPUT_TOKENS.
+function chatRequestProblem(body) {
+  if (!Array.isArray(body.messages) || !body.messages.length) return "'messages' must be a non-empty array.";
+  if (body.messages.length > MAX_MESSAGES) return `Too many messages (max ${MAX_MESSAGES}).`;
+  if (body.n != null && body.n !== 1) return "Only n=1 is supported: free providers return one answer per request.";
+  for (const f of ["max_tokens", "max_completion_tokens"]) {
+    if (body[f] == null) continue;
+    if (!Number.isInteger(body[f]) || body[f] < 1) return `'${f}' must be a whole number above 0.`;
+    if (body[f] > MAX_OUTPUT_TOKENS) body[f] = MAX_OUTPUT_TOKENS;
+  }
+  return null;
+}
+
 // Time allowed for a provider to start answering before moving on to the next one.
 const ATTEMPT_TIMEOUT_MS = 30_000;
 
@@ -516,12 +550,10 @@ function openAIStream(body, input) {
 }
 
 async function chatCompletions(request, env, ctx, who) {
-  let body;
-  try {
-    body = await request.json();
-  } catch {
-    return openaiError(400, "Request body must be JSON", "invalid_request_error");
-  }
+  const { body, error } = await readJson(request);
+  if (error) return error;
+  const problem = chatRequestProblem(body);
+  if (problem) return openaiError(400, problem, "invalid_request_error");
   const requested = String(body.model || "gemini");
   const group = MODEL_NAMES[requested] || OLD_NAMES[requested];
   const chain = group === "auto" ? autoChain(body, who) : CHAINS[group];
@@ -629,12 +661,10 @@ async function chatCompletions(request, env, ctx, who) {
 }
 
 async function embeddings(request, env, who, ctx) {
-  let body;
-  try {
-    body = await request.json();
-  } catch {
-    return openaiError(400, "Request body must be JSON", "invalid_request_error");
-  }
+  const { body, error } = await readJson(request);
+  if (error) return error;
+  if (body.input == null || body.input === "" || (Array.isArray(body.input) && !body.input.length)) return openaiError(400, "'input' is required.", "invalid_request_error");
+  if (Array.isArray(body.input) && body.input.length > MAX_EMBED_INPUTS) return openaiError(400, `Too many inputs (max ${MAX_EMBED_INPUTS} per request).`, "invalid_request_error");
   if (body.model !== "embed") return openaiError(404, `Unknown embedding model '${body.model}'. Use: embed`, "invalid_request_error");
   // Gemini keys: the owner's own, then pooled ones; a key that is out moves on to the next Gemini key.
   await loadSharedState(env);
@@ -872,8 +902,9 @@ async function handleLogsApi(request, env, url, path, ctx) {
   if (path === "/logs/api/rows") {
     // Public. Everyone sees the requester's display name (never the email); admins also see the email;
     // a logged-in user sees "you" on their own requests. No name set -> nothing shown (except to admins).
-    const after = Number(url.searchParams.get("after") || 0);
-    const limit = Math.min(500, Number(url.searchParams.get("limit") || 300));
+    const int = (v, d) => (Number.isFinite(Number(v)) && v !== null && v !== "" ? Math.trunc(Number(v)) : d);
+    const after = Math.max(0, int(url.searchParams.get("after"), 0));
+    const limit = Math.min(500, Math.max(1, int(url.searchParams.get("limit"), 300)));
     const { results } = await env.LOGS_DB.prepare(
       `SELECT l.id, l.ts, l.level, l.provider, l.model, l.seconds, l.tokens_in, l.tokens_out, l.message, l.user_id,
               CASE WHEN l.user_id = 0 THEN 'owner' ELSE u.email END AS email,
@@ -902,7 +933,8 @@ async function handleLogsApi(request, env, url, path, ctx) {
   }
   if (path === "/logs/api/hourly") {
     // Hours start on the viewer's local clock (offset = their UTC offset in minutes).
-    const off = Math.max(-840, Math.min(840, Number(url.searchParams.get("offset") || 0))) * 60000;
+    const offMin = Number(url.searchParams.get("offset") || 0);
+    const off = Math.max(-840, Math.min(840, Number.isFinite(offMin) ? offMin : 0)) * 60000;
     const { results } = await env.LOGS_DB.prepare(
       `SELECT CAST((ts + ?1) / 3600000 AS INTEGER) * 3600000 - ?1 AS hour, -- D1 stores ts as REAL
               SUM(level = 'OK') AS ok, SUM(level = 'FAIL') AS failed,
