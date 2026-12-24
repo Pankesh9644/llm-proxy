@@ -93,6 +93,9 @@ function requestFor(name, body, model, extra) {
   if (effort && allowed.includes("reasoning_effort")) out.reasoning_effort = effort;
   if (name === "workersai" && effort && effort !== "none") out.chat_template_kwargs = { enable_thinking: true };
   if (out.max_tokens != null && out.max_completion_tokens != null) delete out.max_completion_tokens;
+  // Streams: always ask for token usage (Gemini sends none otherwise, so the tokens weren't counted toward
+  // limits). If the client didn't ask for it, the usage-only chunk is taken out again (see loggedStream).
+  if (body.stream && name !== "workersai") out.stream_options = { ...(body.stream_options || {}), include_usage: true };
   out.model = model;
   out.messages = (body.messages || []).map((m) => {
     if (m?.role !== "assistant" || !Array.isArray(m.tool_calls)) return m;
@@ -408,17 +411,39 @@ function creditLimitResponse(chain, env, pool) {
 
 const usageText = (u) => (u ? `  tokens=${u.prompt_tokens}+${u.completion_tokens}=${u.total_tokens}` : "");
 
-// Passes a streamed answer through untouched and logs its token usage (if the provider sent one) at the end.
-function loggedStream(body, onDone) {
-  const decoder = new TextDecoder();
-  let tail = "";
+// Passes a streamed answer through and logs its token usage (if the provider sent one) at the end.
+// stripUsage: the client didn't ask for usage (we did, for counting), so the usage-only chunk
+// (choices: []) is dropped and the client gets the same stream as it would without our request.
+function loggedStream(body, onDone, stripUsage = false) {
+  const decoder = new TextDecoder(), encoder = new TextEncoder();
+  let tail = "", buf = "", seen;
+  // One SSE event ("data: {...}"): true to pass it on.
+  const keep = (event) => {
+    const line = event.split("\n").find((l) => l.startsWith("data:"));
+    if (!line || !line.includes('"usage"')) return true;
+    try {
+      const obj = JSON.parse(line.slice(5));
+      if (obj.usage) seen = obj.usage;
+      return !(Array.isArray(obj.choices) && obj.choices.length === 0);
+    } catch {
+      return true;
+    }
+  };
   return body.pipeThrough(
     new TransformStream({
       transform(chunk, controller) {
-        controller.enqueue(chunk);
-        tail = (tail + decoder.decode(chunk, { stream: true })).slice(-4096);
+        const text = decoder.decode(chunk, { stream: true });
+        tail = (tail + text).slice(-4096);
+        if (!stripUsage) return controller.enqueue(chunk);
+        buf += text.replace(/\r\n/g, "\n");
+        const events = buf.split("\n\n");
+        buf = events.pop();
+        const out = events.filter(keep).map((e) => e + "\n\n").join("");
+        if (out) controller.enqueue(encoder.encode(out));
       },
-      flush() {
+      flush(controller) {
+        if (stripUsage && buf) { if (keep(buf)) controller.enqueue(encoder.encode(buf)); }
+        if (seen) return onDone(seen);
         let usage;
         for (const line of tail.split("\n").reverse()) {
           if (!line.startsWith("data:") || !line.includes('"usage"')) continue;
@@ -581,10 +606,11 @@ async function chatCompletions(request, env, ctx, who) {
       };
       save();
       if (body.stream) {
+        const clientWantsUsage = Boolean(body.stream_options?.include_usage) || Boolean(p.binding); // Workers AI: always sent
         const stream = loggedStream(upstream.body, (usage) => {
           log("OK", name, label, Date.now() - started, "  stream", usage, who, slot);
           ctx.waitUntil(flushLogs(env));
-        });
+        }, !clientWantsUsage);
         return new Response(stream, {
           status: 200,
           headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", ...headers },
