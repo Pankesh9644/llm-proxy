@@ -12,7 +12,8 @@ const ICON = { OK: "✓", FAIL: "✗", SKIP: "↷", OUT: "⏸", BACK: "↺", LIM
 
 function errorText(msg) {
   const status = (msg.match(/status=(\d{3})/) || msg.match(/"code":\s*(\d{3})/) || [])[1];
-  const raw = (msg.match(/"message":\s*"((?:[^"\\]|\\.)*)/) || [])[1] || (msg.split("error=")[1] || "");
+  const hidden = /error=\[[^\]]*\]\s*$/.test(msg); // public view: the server replaced the provider's text with a reason
+  const raw = hidden ? "" : (msg.match(/"message":\s*"((?:[^"\\]|\\.)*)/) || [])[1] || (msg.split("error=")[1] || "");
   const detail = raw.replace(/\\"/g, '"').replace(/\s*\(ref: [^)]*\)?/, "").replace(/\s+/g, " ").trim();
   const t = msg.toLowerCase();
   let why = "error";

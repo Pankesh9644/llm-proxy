@@ -674,6 +674,15 @@ async function embeddings(request, env, who, ctx) {
   return new Response(text, { status: 200, headers: { "Content-Type": "application/json", "x-llm-provider": "gemini", "x-llm-model": EMBED.model } });
 }
 
+// Status for non-admins: which providers are up (and when one is back), not key counts or quota left.
+function publicStatus(data) {
+  for (const [name, p] of Object.entries(data.providers)) {
+    data.providers[name] = { model: p.model, available: p.available, ...(p.built_in && { built_in: true }),
+      ...(!p.available && { reason: String(p.reason || "").replace(/ on all \d+ keys$/, ""), ...(p.back_in && { back_in: p.back_in }) }) };
+  }
+  return data;
+}
+
 // Provider availability, reset times and reported quota (as known to this instance + shared KV).
 async function status(env) {
   await loadSharedState(env);
@@ -786,7 +795,24 @@ async function handlePage(request, env, url, path, ctx) {
   return null;
 }
 
-// What the public (and non-admin users) may see of a log line: no emails, keys or account ids.
+// A failed attempt's reason in a few words, for viewers who may not see the provider's error text.
+function errorCategory(msg) {
+  const status = (msg.match(/status=(\d{3})/) || [])[1];
+  const t = msg.toLowerCase();
+  if (/too large|context.length|maximum context/.test(t)) return "request too large";
+  if (/per.?day|daily|\brpd\b|\btpd\b/.test(t)) return "daily limit reached";
+  if (status === "402" || /credits|billing|payment/.test(t)) return "out of credits";
+  if (status === "429" || /rate.?limit|quota|too many requests/.test(t)) return "rate limit hit";
+  if (status === "503" || /high demand|overloaded|unavailable/.test(t)) return "busy right now";
+  if (status === "401" || status === "403" || /invalid api key|unauthori[sz]ed/.test(t)) return "key rejected";
+  if (/timed? ?out|timeout/.test(t)) return "timed out";
+  if (status === "400" || status === "422") return "rejected the request";
+  return status ? `error ${status}` : "error";
+}
+
+// What the public (and non-admin users) may see of a log line: no emails, keys or account ids, and no provider
+// error text (it can repeat parts of the request); a FAIL line keeps its status and gets "error=[reason]".
+const publicMessage = (r) => scrub(r.level === "FAIL" ? String(r.message || "").replace(/(\s+error=).*$/s, (_, pre) => `${pre}[${errorCategory(r.message)}]`) : r.message);
 const scrub = (text) => String(text || "")
   .replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g, "[email]")
   .replace(/\bsk-[\w-]{6,}/g, "sk-…")
@@ -795,13 +821,15 @@ const scrub = (text) => String(text || "")
 async function handleLogsApi(request, env, url, path, ctx) {
   if (path === "/logs/friendly.js") return script(FRIENDLY_JS);
   if (path === "/logs/nav.js") return script(NAV_JS);
-  if (path === "/logs/api/status") {
-    const res = await status(env);
-    return new Response(res.body, { status: res.status, headers: { "Content-Type": "application/json", ...NO_STORE } });
-  }
   if (!env.LOGS_DB) return json(503, { error: { message: "LOGS_DB is not bound" } });
   const v = await viewer(request, env, ctx);
   if (v.blocked && !v.user) return tooManyWrongKeys();
+
+  if (path === "/logs/api/status") {
+    // Admins: everything. Everyone else: which providers are up, not how many keys or how much quota is left.
+    const data = await (await status(env)).json();
+    return json(200, v.admin ? data : publicStatus(data), NO_STORE);
+  }
 
   if (path === "/logs/api/rows") {
     // Public. Everyone sees the requester's display name (never the email); admins also see the email;
@@ -816,7 +844,7 @@ async function handleLogsApi(request, env, url, path, ctx) {
     ).bind(after, limit).all();
     const rows = results.map(({ user_id, email, name, ...r }) => {
       if (v.admin) return { ...r, user: name && email && name !== email ? `${name} (${email})` : email };
-      return { ...r, message: scrub(r.message), user: v.user && user_id === v.user.id ? "you" : name ? scrub(name) : null };
+      return { ...r, message: publicMessage(r), user: v.user && user_id === v.user.id ? "you" : name ? scrub(name) : null };
     });
     return json(200, { rows }, NO_STORE);
   }
@@ -926,7 +954,10 @@ export default {
     if (who?.blocked) return tooManyWrongKeys();
     if (!who) return openaiError(401, "Invalid or missing API key. Log in and create your own key at " + new URL(request.url).origin + "/keys", "authentication_error");
 
-    if (request.method === "GET" && path === "/status") return status(env);
+    if (request.method === "GET" && path === "/status") {
+      if (who.owner || isAdmin(who)) return status(env);
+      return json(200, publicStatus(await (await status(env)).json()));
+    }
     if (request.method === "POST" && /^\/(v1\/)?(chat\/completions|embeddings)$/.test(path)) {
       // Per-user limits (tokens per day, requests per minute). The master key is never limited.
       const over = await checkLimits(env, who).catch((err) => (console.log(`[llm-request] limit check failed: ${err.message}`), null));
