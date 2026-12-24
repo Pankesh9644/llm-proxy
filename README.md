@@ -76,7 +76,7 @@ Users can add their own provider API keys at `/providers`. Every key in the pool
 - **Per-key fallback.** Requests rotate over a provider's keys. A key that is out of credits, rate-limited or rejected is skipped until it should work again, and the next key of the same provider is tried (up to 3) before moving to the next provider. A key the provider rejects as invalid is marked "rejected"; its owner can fix it at the provider and click "Check again".
 - **Credit.** Each key shows how many requests and tokens it has served. Owners can pause or remove their keys; admins can pause any key at `/admin`.
 - **Use free-tier keys.** On a paid account, other people's requests would cost the key's owner money; the page warns about this.
-- **How to get a key.** `/providers` has step-by-step instructions for each provider (sign-up link, where the key is, what it starts with, free-tier notes). Pasting a key in a known format (`AIza…` Gemini, `gsk_…` Groq, `sk-or-…` OpenRouter) selects its provider.
+- **How to get a key.** `/providers` has step-by-step instructions for each provider, the same as [Get the free API keys](#get-the-free-api-keys) (sign-up link, where the key is, what it starts with, free-tier notes). Pasting a key in a known format (`AIza…` Gemini, `gsk_…` Groq, `sk-or-…` OpenRouter) selects its provider.
 
 ## Models to request
 
@@ -91,14 +91,49 @@ Users can add their own provider API keys at `/providers`. Every key in the pool
 
 ## Get the free API keys
 
-| Provider | Where |
-|---|---|
-| Gemini | https://aistudio.google.com/apikey |
-| Groq | https://console.groq.com/keys |
-| OpenRouter | https://openrouter.ai/keys |
-| Ollama Cloud | https://ollama.com/settings/keys (free use may need credits on some accounts) |
+All four providers have a free tier, and each key takes a couple of minutes to get. The same steps are on the Worker's `/providers` page.
+
+A key can go in three places:
+- `.env` for the Docker proxy;
+- the Worker's secrets (`wrangler secret put …`);
+- the shared pool on `/providers`, where any user can add one.
 
 You can leave any key out. That provider's requests fail and the chain moves on.
+
+### Gemini
+
+1. Open [Google AI Studio → API keys](https://aistudio.google.com/apikey) and sign in with a Google account.
+2. Accept the terms if it asks (first visit only).
+3. Click **Create API key**. If it asks for a Google Cloud project, pick one or let it create a new one.
+4. Copy the key. Gemini keys start with `AIza`.
+
+Free tier: no card needed. Don't turn on billing for that project, so it stays free.
+
+### Groq
+
+1. Open the [Groq console](https://console.groq.com/keys) and sign up or log in (Google, GitHub or email).
+2. Go to **API Keys** in the menu.
+3. Click **Create API Key**, give it a name (e.g. `llm-proxy`) and confirm.
+4. Copy the key straight away, because Groq shows it only once. Groq keys start with `gsk_`.
+
+Free tier: no card needed. Limits are per Groq account, not per key, so a second key from the same account adds no capacity. A key from another account does.
+
+### OpenRouter
+
+1. Open [OpenRouter](https://openrouter.ai) and sign in (Google, GitHub or email).
+2. Open your profile menu → **Keys** ([openrouter.ai/settings/keys](https://openrouter.ai/settings/keys)).
+3. Click **Create Key** and give it a name. You can set its credit limit to **0** to be sure it never spends money.
+4. Copy the key, which is shown only once. OpenRouter keys start with `sk-or-`.
+
+This proxy only uses OpenRouter's free models (names ending in `:free`), so the key isn't charged.
+
+### Ollama Cloud
+
+1. Create an account or sign in at [ollama.com](https://ollama.com/signup).
+2. Open [Settings → Keys](https://ollama.com/settings/keys).
+3. Create a new API key, give it a name and copy it.
+
+Ollama Cloud has a free plan with usage limits on cloud models.
 
 ## Run locally with Docker
 
