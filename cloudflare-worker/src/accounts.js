@@ -150,7 +150,7 @@ export async function sessionUser(request, db) {
   const token = readCookie(request);
   if (!token) return null;
   return db.prepare(
-    `SELECT u.id, u.email, u.name, u.created_at FROM sessions s JOIN users u ON u.id = s.user_id
+    `SELECT u.id, u.email, u.name, u.created_at, u.is_admin FROM sessions s JOIN users u ON u.id = s.user_id
       WHERE s.token_hash = ? AND s.expires_at > ? AND u.disabled = 0`,
   ).bind(await sha256(token), Date.now()).first();
 }
@@ -166,10 +166,10 @@ export async function lookupKey(db, key, ctx) {
   const hit = KEY_CACHE.get(hash);
   if (hit && hit.until > now) return hit.who;
   const row = await db.prepare(
-    `SELECT k.id AS key_id, k.user_id, u.email, u.token_limit, u.rpm_limit, k.token_limit AS key_token_limit, k.rpm_limit AS key_rpm_limit, k.last_used FROM api_keys k JOIN users u ON u.id = k.user_id
+    `SELECT k.id AS key_id, k.user_id, u.email, u.is_admin, u.token_limit, u.rpm_limit, k.token_limit AS key_token_limit, k.rpm_limit AS key_rpm_limit, k.last_used FROM api_keys k JOIN users u ON u.id = k.user_id
       WHERE k.key_hash = ? AND k.revoked_at IS NULL AND u.disabled = 0`,
   ).bind(hash).first();
-  const who = row ? { user_id: row.user_id, key_id: row.key_id, email: row.email, token_limit: row.token_limit, rpm_limit: row.rpm_limit, key_token_limit: row.key_token_limit, key_rpm_limit: row.key_rpm_limit } : null;
+  const who = row ? { user_id: row.user_id, key_id: row.key_id, email: row.email, is_admin: row.is_admin, token_limit: row.token_limit, rpm_limit: row.rpm_limit, key_token_limit: row.key_token_limit, key_rpm_limit: row.key_rpm_limit } : null;
   KEY_CACHE.set(hash, { who, until: now + (who ? KEY_CACHE_MS : 15_000) });
   if (KEY_CACHE.size > 5000) KEY_CACHE.delete(KEY_CACHE.keys().next().value);
   // "Last used" is updated at most every 5 minutes per key, off the request path.
@@ -295,7 +295,7 @@ export async function handleAccount(request, env, path) {
               (SELECT COALESCE(SUM(d.tokens_in + d.tokens_out), 0) FROM usage_daily d WHERE d.user_id = k.user_id AND d.key_id = k.id AND d.day = ?) AS tokens_today
          FROM api_keys k WHERE k.user_id = ? ORDER BY k.revoked_at IS NOT NULL, k.created_at DESC`,
     ).bind(dayOffset(0), user.id).all();
-    const row = await db.prepare("SELECT email, token_limit, rpm_limit FROM users WHERE id = ?").bind(user.id).first();
+    const row = await db.prepare("SELECT email, is_admin, token_limit, rpm_limit FROM users WHERE id = ?").bind(user.id).first();
     const usage = await userUsage(db, user.id);
     const t = usage.days.find((d) => d.day === usage.today);
     const limits = { ...limitsFor(row || {}, env), tokens_today: t ? (t.tokens_in || 0) + (t.tokens_out || 0) : 0 };
@@ -364,7 +364,7 @@ export async function adminUsers(db) {
       COALESCE(SUM(d.tokens_in + d.tokens_out), 0) AS tokens_total`;
   const [users, daily] = await Promise.all([
     db.prepare(
-      `SELECT u.id, u.email, u.name, u.created_at, u.last_login, u.disabled, u.token_limit, u.rpm_limit,
+      `SELECT u.id, u.email, u.name, u.created_at, u.last_login, u.disabled, u.is_admin, u.token_limit, u.rpm_limit,
               (SELECT COUNT(*) FROM api_keys k WHERE k.user_id = u.id AND k.revoked_at IS NULL) AS keys,
               (SELECT MAX(last_used) FROM api_keys k WHERE k.user_id = u.id) AS last_used, ${sums}
          FROM users u LEFT JOIN usage_daily d ON d.user_id = u.id
@@ -401,6 +401,13 @@ export async function adminRevokeKey(db, keyId) {
 // Admin: a user's own limits (null = default, 0 = no limit). Cached keys pick them up within KEY_CACHE_MS.
 export async function setUserLimits(db, id, tokenLimit, rpmLimit) {
   const res = await db.prepare("UPDATE users SET token_limit = ?, rpm_limit = ? WHERE id = ?").bind(tokenLimit, rpmLimit, id).run();
+  KEY_CACHE.clear();
+  return res.meta.changes > 0;
+}
+
+// Owner / master key: make an account an admin or not. Cached keys pick it up within KEY_CACHE_MS.
+export async function setUserAdmin(db, id, admin) {
+  const res = await db.prepare("UPDATE users SET is_admin = ? WHERE id = ?").bind(admin ? 1 : 0, id).run();
   KEY_CACHE.clear();
   return res.meta.changes > 0;
 }

@@ -425,7 +425,7 @@ function users(data) {
   const D = data.defaults || { tokens_day: 0, rpm: 0 };
   sharedCapBox(data.shared);
   const limText = (n) => (n ? fmtNum(n) : "No limit");
-  $("limits-note").textContent = `Default limits for every user: ${D.tokens_day ? fmtNum(D.tokens_day) + " tokens a day" : "no daily token limit"}, ${D.rpm ? D.rpm + " requests a minute" : "no per-minute limit"}. A user over a limit gets a 429 error until it resets; so does everyone (except admins) once the shared daily cap above is used up. You (the owner, including the master key) and admins are never limited. Click a user's key count to see and revoke their keys.`;
+  $("limits-note").textContent = `Default limits for every user: ${D.tokens_day ? fmtNum(D.tokens_day) + " tokens a day" : "no daily token limit"}, ${D.rpm ? D.rpm + " requests a minute" : "no per-minute limit"}. A user over a limit gets a 429 error until it resets; so does everyone (except admins) once the shared daily cap above is used up. You (the owner, including the master key) and admins are never limited. Click a user's key count to see and revoke their keys.${data.can_manage_admins ? " Only you (the owner) can make or remove admins." : ""}`;
   const q = $("user-q").value.trim().toLowerCase();
   const list = data.users.filter((u) => !q || (u.email + " " + (u.name || "")).toLowerCase().includes(q));
   const tb = document.querySelector("#users tbody");
@@ -465,7 +465,19 @@ function users(data) {
       lb.onclick = () => editLimits(u, D);
       box.append(lb);
     }
-    if (!owner && !u.owner) { // the owner can't be disabled (the master key counts as their account)
+    if (data.can_manage_admins && !owner && !u.owner) { // only the owner / master key makes or removes admins
+      const ab = el("button", {}, u.admin ? "Remove admin" : "Make admin");
+      ab.title = u.admin ? "Take away this account's admin rights" : "Give this account admin rights: /admin, no limits, see everyone's keys and emails";
+      ab.onclick = async () => {
+        const q = u.admin ? `Remove admin rights from ${u.email}?` : `Make ${u.email} an admin? Only do this if you know this account is really theirs: admins see every user's email and keys, and have no limits.`;
+        if (!confirm(q)) return;
+        const res = await fetch("/logs/api/users/" + u.id, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ admin: !u.admin }) });
+        if (!res.ok) alert((await res.json().catch(() => ({}))).error || "Could not update the user (" + res.status + ")");
+        load();
+      };
+      box.append(ab);
+    }
+    if (!owner && !u.owner && (!u.admin || data.can_manage_admins)) { // the owner can't be disabled; only the owner disables admins
       const b = el("button", {}, u.disabled ? "Enable" : "Disable");
       b.title = u.disabled ? "Let this user log in and use their keys again" : "Block this user's log-in and all their keys";
       b.onclick = async () => {

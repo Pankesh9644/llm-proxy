@@ -35,13 +35,15 @@ Embeddings use Gemini's `gemini-embedding-2` (1536 dimensions by default).
 | `/admin` | asks for the master key | admins only (see below); others get 403 |
 | `/v1/*` | needs a key | needs a key: your own, or the master key |
 
-**Admins** are whoever logs in to `/admin` with the master key (any username), plus users whose email is listed in the `ADMIN_EMAILS` secret:
+**Admins** are whoever logs in to `/admin` with the master key (any username), plus accounts marked as admin. Emails aren't verified, so an email address alone never makes someone an admin:
 
-```sh
-npx wrangler secret put ADMIN_EMAILS   # e.g. you@example.com,teammate@example.com
-```
-
-**The owner** is the first email in `ADMIN_EMAILS`, or the `OWNER_EMAIL` secret if you set one. Requests made with the master key are counted as the owner's (shown as "Master key" in their usage by key), so there is no separate owner row on `/admin`. The owner is never limited and can't be disabled.
+- **The owner** is the account whose email is the first entry in the `ADMIN_EMAILS` secret (or the `OWNER_EMAIL` secret, if set), as long as that account is an admin. Set it once, after signing up:
+  ```sh
+  npx wrangler secret put ADMIN_EMAILS   # your own email
+  ```
+  Then log in to `/admin` with the master key and click **Make admin** next to your account. (Accounts that already existed with an `ADMIN_EMAILS` email when this rule was added were made admins once, automatically.)
+- **Other admins:** they sign up first; then the owner, or anyone using the master key, clicks **Make admin** next to their account on `/admin`. **Remove admin** takes it away. Other admins can't make or remove admins, or disable an admin.
+- Requests made with the master key are counted as the owner's (shown as "Master key" in their usage by key), so there is no separate owner row on `/admin`. The owner is never limited, is always an admin, and can't be disabled.
 
 ## User accounts
 
@@ -54,7 +56,7 @@ npx wrangler secret put ADMIN_EMAILS   # e.g. you@example.com,teammate@example.c
 
 ## Traffic limits
 
-Limits apply to `/v1/chat/completions` and `/v1/embeddings` for users' own keys (`sk-llm-…`). The master key and admins (`ADMIN_EMAILS`) are never limited, including by limits set on an admin's own keys.
+Limits apply to `/v1/chat/completions` and `/v1/embeddings` for users' own keys (`sk-llm-…`). The master key and admins are never limited, including by limits set on an admin's own keys.
 
 - **Defaults** are `DEFAULT_DAILY_TOKENS` and `DEFAULT_RPM` in `cloudflare-worker/wrangler.toml` (`0` = no limit). Change them and deploy.
 - **Per user:** on `/admin`, **Limits** next to a user sets their own values. Empty means the default and `0` means no limit. The change takes effect within a minute.

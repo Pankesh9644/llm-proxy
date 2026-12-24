@@ -18,17 +18,34 @@ const asLimit = (v, fallback) => {
   return v != null && v !== "" && Number.isFinite(n) && n >= 0 ? Math.floor(n) : fallback;
 };
 
-// Users whose email is in the ADMIN_EMAILS secret (comma-separated) are admins.
-export function isAdminEmail(env, email) {
-  if (!email) return false;
-  const admins = String(env.ADMIN_EMAILS || "").toLowerCase().split(",").map((e) => e.trim()).filter(Boolean);
-  return admins.includes(String(email).toLowerCase());
+// Admins: accounts with users.is_admin = 1. Emails aren't verified, so an email list alone can't grant admin.
+// ADMIN_EMAILS (comma-separated) is read once: on the first run after migration 0007, accounts that already
+// exist with one of those emails get the flag. Later, only the owner or the master key changes it on /admin.
+let ADMINS_MIGRATED = false;
+export async function migrateAdminEmails(env) {
+  if (ADMINS_MIGRATED || !env.LOGS_DB) return;
+  const db = env.LOGS_DB;
+  try {
+    if (await db.prepare("SELECT 1 FROM settings WHERE key = 'admins_from_emails'").first()) { ADMINS_MIGRATED = true; return; }
+    const emails = String(env.ADMIN_EMAILS || "").toLowerCase().split(",").map((e) => e.trim()).filter(Boolean);
+    const stmts = [];
+    if (emails.length) stmts.push(db.prepare(`UPDATE users SET is_admin = 1 WHERE lower(email) IN (${emails.map(() => "?").join(", ")})`).bind(...emails));
+    stmts.push(db.prepare("INSERT INTO settings (key, value, updated_at) VALUES ('admins_from_emails', 'done', ?) ON CONFLICT (key) DO NOTHING").bind(Date.now()));
+    await db.batch(stmts);
+    ADMINS_MIGRATED = true;
+  } catch (err) {
+    console.log(`[llm-request] could not move ADMIN_EMAILS to admin flags: ${err.message}`);
+  }
 }
 
-// The owner: OWNER_EMAIL if set, else the first ADMIN_EMAILS entry. Master-key traffic is counted as theirs.
+export const isAdmin = (user) => Boolean(user && user.is_admin);
+
+// The owner's email: OWNER_EMAIL if set, else the first ADMIN_EMAILS entry. The owner is that account, and only
+// while it is an admin; master-key traffic is counted as theirs.
 export function ownerEmail(env) {
   return String(env.OWNER_EMAIL || String(env.ADMIN_EMAILS || "").split(",")[0] || "").trim().toLowerCase() || null;
 }
+export const isOwner = (user, env) => Boolean(isAdmin(user) && user.email && user.email.toLowerCase() === ownerEmail(env));
 
 export function defaultLimits(env) {
   return { tokens_day: asLimit(env.DEFAULT_DAILY_TOKENS, 200_000), rpm: asLimit(env.DEFAULT_RPM, 20) };
@@ -37,22 +54,11 @@ export function defaultLimits(env) {
 // ---- Shared daily cap (all non-admin users together) -------------------------------------------
 export const SHARED_SETTING = "shared_daily_tokens";
 
-// Every admin email plus the owner's: their tokens don't count toward the shared cap.
-function exemptEmails(env) {
-  const list = String(env.ADMIN_EMAILS || "").toLowerCase().split(",").map((e) => e.trim()).filter(Boolean);
-  const owner = ownerEmail(env);
-  if (owner && !list.includes(owner)) list.push(owner);
-  return list;
-}
-
-// D1 statements: [the setting, tokens used today by non-admin users].
+// D1 statements: [the setting, tokens used today by non-admin users]. Admins' (and so the owner's) tokens don't count.
 function sharedStatements(db, env, day) {
-  const exempt = exemptEmails(env);
-  const notIn = exempt.length ? ` AND lower(u.email) NOT IN (${exempt.map(() => "?").join(", ")})` : "";
   return [
     db.prepare("SELECT value FROM settings WHERE key = ?").bind(SHARED_SETTING),
-    db.prepare(`SELECT COALESCE(SUM(d.tokens_in + d.tokens_out), 0) AS t FROM usage_daily d JOIN users u ON u.id = d.user_id WHERE d.day = ?${notIn}`)
-      .bind(day, ...exempt),
+    db.prepare("SELECT COALESCE(SUM(d.tokens_in + d.tokens_out), 0) AS t FROM usage_daily d JOIN users u ON u.id = d.user_id WHERE d.day = ? AND u.is_admin = 0").bind(day),
   ];
 }
 
@@ -77,10 +83,10 @@ export async function setSharedCap(db, value) {
     .bind(SHARED_SETTING, String(value), Date.now()).run();
 }
 
-// { tokens_day, rpm, custom_tokens, custom_rpm, admin } for a user row with email, token_limit, rpm_limit. 0 = no limit.
+// { tokens_day, rpm, custom_tokens, custom_rpm, admin } for a user row with is_admin, token_limit, rpm_limit. 0 = no limit.
 // Admins have no account limits (like the master key).
 export function limitsFor(user, env) {
-  if (isAdminEmail(env, user.email)) return { tokens_day: 0, rpm: 0, custom_tokens: false, custom_rpm: false, admin: true };
+  if (isAdmin(user)) return { tokens_day: 0, rpm: 0, custom_tokens: false, custom_rpm: false, admin: true };
   const d = defaultLimits(env);
   return {
     tokens_day: user.token_limit ?? d.tokens_day,
@@ -105,7 +111,7 @@ export async function tokensToday(db, userId) {
 
 // null = allowed (and counted); otherwise { log, message, code, headers } for a 429.
 // Checks the account's limits first, then the key's own (if the key has any).
-// The master key and admins (ADMIN_EMAILS) are never limited, not even by limits set on their keys.
+// The master key and admins (users.is_admin) are never limited, not even by limits set on their keys.
 export async function checkLimits(env, who) {
   if (!who || who.user_id === 0 || who.owner || !env.LOGS_DB) return null; // master key / owner: never limited
   const lim = limitsFor(who, env);

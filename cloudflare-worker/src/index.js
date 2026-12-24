@@ -3,8 +3,8 @@ import DASHBOARD_HTML from "../../pages/dashboard.html";
 import FRIENDLY_JS from "../../pages/friendly.js"; // imported as text (see wrangler.toml)
 import NAV_JS from "../../pages/nav.js";
 import APP_HTML from "./app.html"; // sign-up / log-in / API keys / usage page for users
-import { handleAccount, lookupKey, usageStatements, adminUsers, adminKeys, adminRevokeKey, setUserDisabled, setUserLimits, sameSite, sessionUser, keyGuessBlocked, recordKeyFailure, KEY_BLOCK_SECONDS } from "./accounts.js";
-import { checkLimits, tickStatements, defaultLimits, parseLimit, isAdminEmail, ownerEmail, sharedCap, setSharedCap } from "./limits.js";
+import { handleAccount, lookupKey, usageStatements, adminUsers, adminKeys, adminRevokeKey, setUserDisabled, setUserLimits, setUserAdmin, sameSite, sessionUser, keyGuessBlocked, recordKeyFailure, KEY_BLOCK_SECONDS } from "./accounts.js";
+import { checkLimits, tickStatements, defaultLimits, parseLimit, isAdmin, isOwner, migrateAdminEmails, ownerEmail, sharedCap, setSharedCap } from "./limits.js";
 import { loadPool, poolStatements, handlePoolApi, adminPool, adminSetPaused } from "./pool.js";
 
 // OpenAI-compatible LLM proxy on Cloudflare Workers (free plan).
@@ -234,7 +234,7 @@ async function ownerAccount(env) {
   if (!email || !env.LOGS_DB) return { user_id: 0, email: "owner" };
   const now = Date.now();
   if (OWNER_CACHE.email !== email || OWNER_CACHE.until < now) {
-    const row = await env.LOGS_DB.prepare("SELECT id FROM users WHERE email = ?").bind(email).first().catch(() => null);
+    const row = await env.LOGS_DB.prepare("SELECT id FROM users WHERE email = ? AND is_admin = 1").bind(email).first().catch(() => null);
     OWNER_CACHE = { email, id: row?.id || 0, until: now + (row ? 5 * 60e3 : 30e3) };
   }
   return { user_id: OWNER_CACHE.id, email: OWNER_CACHE.id ? email : "owner" };
@@ -695,8 +695,9 @@ function presentedKey(request) {
 }
 
 // ---- Who is looking ---------------------------------------------------------------------------
-// admin = the master key (browser Basic login or Bearer) or a logged-in user whose email is in the
-// ADMIN_EMAILS secret (comma-separated). Everyone else sees public pages only.
+// admin = the master key (browser Basic login or Bearer) or a logged-in admin account (users.is_admin).
+// owner = the master key or the owner's account: only they can make or remove admins.
+// Everyone else sees public pages only.
 // A wrong master key counts toward the IP's wrong-key limit; once over it, the master key isn't checked
 // at all (blocked: true) until the window passes. Logging in with an admin account still works.
 async function viewer(request, env, ctx) {
@@ -712,7 +713,7 @@ async function viewer(request, env, ctx) {
     master = sameSecret(given, env.MASTER_KEY);
     if (!master && db && ctx) recordKeyFailure(db, request, ctx, given);
   }
-  return { user, admin: master || Boolean(user && isAdminEmail(env, user.email)), blocked };
+  return { user, admin: master || isAdmin(user), owner: master || isOwner(user, env), blocked };
 }
 
 const NO_STORE = { "Cache-Control": "no-store" };
@@ -821,9 +822,8 @@ async function handleLogsApi(request, env, url, path, ctx) {
   }
   if (path === "/logs/api/users" && request.method === "GET") {
     const data = await adminUsers(env.LOGS_DB);
-    const owner = ownerEmail(env);
-    data.users = data.users.map((u) => ({ ...u, admin: isAdminEmail(env, u.email), owner: Boolean(owner && u.email.toLowerCase() === owner) }));
-    return json(200, { ...data, defaults: defaultLimits(env), shared: await sharedCap(env) }, NO_STORE);
+    data.users = data.users.map((u) => ({ ...u, admin: isAdmin(u), owner: isOwner(u, env) }));
+    return json(200, { ...data, defaults: defaultLimits(env), shared: await sharedCap(env), can_manage_admins: v.owner }, NO_STORE);
   }
   if (path === "/logs/api/settings" && request.method === "POST") {
     // { shared_daily_tokens }: null = back to the default, 0 = no cap.
@@ -855,16 +855,21 @@ async function handleLogsApi(request, env, url, path, ctx) {
     if (!sameSite(request)) return json(403, { error: "Cross-site request refused" });
     const body = await request.json().catch(() => ({}));
     let found;
-    if ("token_limit" in body || "rpm_limit" in body) {
+    const target = await env.LOGS_DB.prepare("SELECT email, is_admin FROM users WHERE id = ?").bind(Number(toggle[1])).first();
+    if (!target) return json(404, { error: "User not found" });
+    if ("admin" in body) {
+      // Only the owner (or the master key) makes or removes admins; the owner always stays one.
+      if (!v.owner) return json(403, { error: "Only the owner can make or remove admins." });
+      if (isOwner(target, env)) return json(400, { error: "The owner is always an admin." });
+      found = await setUserAdmin(env.LOGS_DB, Number(toggle[1]), Boolean(body.admin));
+    } else if ("token_limit" in body || "rpm_limit" in body) {
       // Limits: null = default, 0 = no limit.
       const t = parseLimit(body.token_limit, 1_000_000_000), r = parseLimit(body.rpm_limit, 100_000);
       if (!t.ok || !r.ok) return json(400, { error: "Limits must be whole numbers of 0 or more (0 = no limit), or empty for the default." });
       found = await setUserLimits(env.LOGS_DB, Number(toggle[1]), t.value, r.value);
     } else {
-      if (body.disabled) {
-        const u = await env.LOGS_DB.prepare("SELECT email FROM users WHERE id = ?").bind(Number(toggle[1])).first();
-        if (u && u.email.toLowerCase() === ownerEmail(env)) return json(400, { error: "The owner can't be disabled." });
-      }
+      if (body.disabled && isOwner(target, env)) return json(400, { error: "The owner can't be disabled." });
+      if (body.disabled && isAdmin(target) && !v.owner) return json(403, { error: "Only the owner can disable an admin." });
       found = await setUserDisabled(env.LOGS_DB, Number(toggle[1]), Boolean(body.disabled));
     }
     return found ? json(200, { ok: true }, NO_STORE) : json(404, { error: "User not found" });
@@ -876,6 +881,7 @@ export default {
   async fetch(request, env, ctx) {
     const path = new URL(request.url).pathname.replace(/\/+$/, "");
     if (path === "/health") return json(200, { status: "ok" });
+    await migrateAdminEmails(env); // once per instance: a D1 read until done
     const url = new URL(request.url);
     if (request.method === "GET") {
       const res = await handlePage(request, env, url, path, ctx);
