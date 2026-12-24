@@ -1,0 +1,292 @@
+// User accounts for the proxy: sign-up / log-in (email + password), sessions (cookie), personal
+// API keys, and per-day usage. Everything lives in the D1 database bound as LOGS_DB.
+//
+// Security notes
+// - Passwords: PBKDF2-SHA256 with a random salt; the iteration count is stored with each hash.
+// - Session cookie and API keys are random 256-bit values; only their SHA-256 is stored.
+// - State-changing browser calls must be JSON and come from this site's own origin (CSRF guard).
+// - Sign-ups and failed log-ins are counted per IP; too many in 15 minutes -> 429.
+
+const PBKDF2_ITERATIONS = 100_000; // Cloudflare's maximum for PBKDF2
+const SESSION_DAYS = 30;
+const COOKIE = "llm_sid";
+export const KEY_PREFIX = "sk-llm-";
+const AUTH_WINDOW_MS = 15 * 60 * 1000;
+const AUTH_MAX_ATTEMPTS = 20;
+const KEY_CACHE_MS = 60_000; // a revoked key can keep working for up to this long on a warm instance
+
+const enc = new TextEncoder();
+const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)));
+const b64url = (buf) => b64(buf).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+const randomToken = (bytes = 32) => b64url(crypto.getRandomValues(new Uint8Array(bytes)));
+
+export async function sha256(text) {
+  const d = await crypto.subtle.digest("SHA-256", enc.encode(text));
+  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function equalBytes(a, b) {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
+  return diff === 0;
+}
+
+async function pbkdf2(password, salt, iterations) {
+  const key = await crypto.subtle.importKey("raw", enc.encode(password), "PBKDF2", false, ["deriveBits"]);
+  return new Uint8Array(await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt, iterations }, key, 256));
+}
+
+async function hashPassword(password) {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  return `pbkdf2-sha256$${PBKDF2_ITERATIONS}$${b64(salt)}$${b64(await pbkdf2(password, salt, PBKDF2_ITERATIONS))}`;
+}
+
+async function checkPassword(password, stored) {
+  const [scheme, iterations, salt, hash] = String(stored).split("$");
+  if (scheme !== "pbkdf2-sha256") return false;
+  return equalBytes(await pbkdf2(password, unb64(salt), Number(iterations)), unb64(hash));
+}
+
+const json = (status, body, headers = {}) =>
+  new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store", ...headers } });
+const fail = (status, message) => json(status, { error: message });
+
+function cookieHeader(value, maxAgeSeconds) {
+  return `${COOKIE}=${value}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAgeSeconds}`;
+}
+
+function readCookie(request) {
+  const m = (request.headers.get("Cookie") || "").match(new RegExp(`(?:^|;\\s*)${COOKIE}=([^;]+)`));
+  return m ? m[1] : null;
+}
+
+// State-changing browser requests: JSON body, sent from this site (blocks cross-site form posts).
+export function sameSite(request) {
+  const origin = request.headers.get("Origin");
+  const ok = origin === new URL(request.url).origin;
+  const isJson = (request.headers.get("Content-Type") || "").includes("application/json");
+  return ok && isJson;
+}
+
+const clientIp = (request) => request.headers.get("CF-Connecting-IP") || "unknown";
+
+async function tooManyAttempts(db, ip) {
+  const row = await db.prepare("SELECT COUNT(*) AS n FROM auth_attempts WHERE ip = ? AND ts > ?").bind(ip, Date.now() - AUTH_WINDOW_MS).first();
+  return (row?.n || 0) >= AUTH_MAX_ATTEMPTS;
+}
+
+async function recordAttempt(db, ip) {
+  const stmts = [db.prepare("INSERT INTO auth_attempts (ip, ts) VALUES (?, ?)").bind(ip, Date.now())];
+  if (Math.random() < 0.05) stmts.push(db.prepare("DELETE FROM auth_attempts WHERE ts < ?").bind(Date.now() - AUTH_WINDOW_MS));
+  await db.batch(stmts);
+}
+
+async function startSession(db, userId) {
+  const token = randomToken();
+  const now = Date.now();
+  await db.batch([
+    db.prepare("INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)").bind(await sha256(token), userId, now, now + SESSION_DAYS * 86400e3),
+    db.prepare("UPDATE users SET last_login = ? WHERE id = ?").bind(now, userId),
+    db.prepare("DELETE FROM sessions WHERE expires_at < ?").bind(now),
+  ]);
+  return cookieHeader(token, SESSION_DAYS * 86400);
+}
+
+export async function sessionUser(request, db) {
+  const token = readCookie(request);
+  if (!token) return null;
+  return db.prepare(
+    `SELECT u.id, u.email, u.name, u.created_at FROM sessions s JOIN users u ON u.id = s.user_id
+      WHERE s.token_hash = ? AND s.expires_at > ? AND u.disabled = 0`,
+  ).bind(await sha256(token), Date.now()).first();
+}
+
+// ---- API keys used on /v1/* -----------------------------------------------------------------
+const KEY_CACHE = new Map(); // key hash -> { who, until }
+
+// Returns { user_id, key_id, email } for a valid personal key, else null.
+export async function lookupKey(db, key, ctx) {
+  if (!key.startsWith(KEY_PREFIX) || key.length > 100) return null;
+  const hash = await sha256(key);
+  const now = Date.now();
+  const hit = KEY_CACHE.get(hash);
+  if (hit && hit.until > now) return hit.who;
+  const row = await db.prepare(
+    `SELECT k.id AS key_id, k.user_id, u.email, k.last_used FROM api_keys k JOIN users u ON u.id = k.user_id
+      WHERE k.key_hash = ? AND k.revoked_at IS NULL AND u.disabled = 0`,
+  ).bind(hash).first();
+  const who = row ? { user_id: row.user_id, key_id: row.key_id, email: row.email } : null;
+  KEY_CACHE.set(hash, { who, until: now + (who ? KEY_CACHE_MS : 15_000) });
+  if (KEY_CACHE.size > 5000) KEY_CACHE.delete(KEY_CACHE.keys().next().value);
+  // "Last used" is updated at most every 5 minutes per key, off the request path.
+  if (row && (!row.last_used || now - row.last_used > 5 * 60e3)) {
+    ctx.waitUntil(db.prepare("UPDATE api_keys SET last_used = ? WHERE id = ?").bind(now, row.key_id).run().catch(() => {}));
+  }
+  return who;
+}
+
+// ---- Usage ------------------------------------------------------------------------------------
+// Adds log rows that carry a user to usage_daily (one upsert per day/user/key/provider).
+export function usageStatements(db, rows) {
+  const sums = new Map();
+  for (const r of rows) {
+    if (r.user_id == null || !r.provider || (r.level !== "OK" && r.level !== "FAIL")) continue;
+    const day = new Date(r.ts).toISOString().slice(0, 10);
+    const k = `${day}|${r.user_id}|${r.key_id ?? 0}|${r.provider}`;
+    const s = sums.get(k) || { day, user_id: r.user_id, key_id: r.key_id ?? 0, provider: r.provider, ok: 0, failed: 0, tin: 0, tout: 0 };
+    if (r.level === "OK") s.ok++;
+    else s.failed++;
+    s.tin += r.tokens_in || 0;
+    s.tout += r.tokens_out || 0;
+    sums.set(k, s);
+  }
+  const stmt = db.prepare(
+    `INSERT INTO usage_daily (day, user_id, key_id, provider, requests, failed, tokens_in, tokens_out) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (day, user_id, key_id, provider) DO UPDATE SET
+       requests = requests + excluded.requests, failed = failed + excluded.failed,
+       tokens_in = tokens_in + excluded.tokens_in, tokens_out = tokens_out + excluded.tokens_out`,
+  );
+  return [...sums.values()].map((s) => stmt.bind(s.day, s.user_id, s.key_id, s.provider, s.ok, s.failed, s.tin, s.tout));
+}
+
+const dayOffset = (days) => new Date(Date.now() - days * 86400e3).toISOString().slice(0, 10);
+
+async function userUsage(db, userId) {
+  const since = dayOffset(29);
+  const [days, byKey, byProvider, total] = await Promise.all([
+    db.prepare(`SELECT day, SUM(requests) AS requests, SUM(failed) AS failed, SUM(tokens_in) AS tokens_in, SUM(tokens_out) AS tokens_out
+                  FROM usage_daily WHERE user_id = ? AND day >= ? GROUP BY day ORDER BY day`).bind(userId, since).all(),
+    db.prepare(`SELECT key_id, SUM(requests) AS requests, SUM(tokens_in) AS tokens_in, SUM(tokens_out) AS tokens_out
+                  FROM usage_daily WHERE user_id = ? AND day >= ? GROUP BY key_id`).bind(userId, since).all(),
+    db.prepare(`SELECT provider, SUM(requests) AS requests, SUM(failed) AS failed, SUM(tokens_in) AS tokens_in, SUM(tokens_out) AS tokens_out
+                  FROM usage_daily WHERE user_id = ? AND day >= ? GROUP BY provider ORDER BY requests DESC`).bind(userId, since).all(),
+    db.prepare(`SELECT SUM(requests) AS requests, SUM(tokens_in) AS tokens_in, SUM(tokens_out) AS tokens_out FROM usage_daily WHERE user_id = ?`).bind(userId).first(),
+  ]);
+  return { since, today: dayOffset(0), days: days.results, by_key: byKey.results, by_provider: byProvider.results, total: total || {} };
+}
+
+// ---- Routes: /auth/* and /api/* (the account page) ---------------------------------------------
+const EMAIL_RE = /^[^\s@]{1,64}@[^\s@]{1,255}\.[^\s@]{2,}$/;
+
+export async function handleAccount(request, env, path) {
+  const db = env.LOGS_DB;
+  if (!db) return fail(503, "Database is not bound");
+  const method = request.method;
+
+  if (method === "POST" && !sameSite(request)) return fail(403, "Cross-site request refused");
+
+  if (method === "POST" && (path === "/auth/signup" || path === "/auth/login")) {
+    const ip = clientIp(request);
+    if (await tooManyAttempts(db, ip)) return fail(429, "Too many attempts. Wait 15 minutes and try again.");
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return fail(400, "Send JSON");
+    }
+    const email = String(body.email || "").trim().toLowerCase();
+    const password = String(body.password || "");
+    if (!EMAIL_RE.test(email)) return fail(400, "Enter a valid email address.");
+
+    if (path === "/auth/signup") {
+      await recordAttempt(db, ip);
+      if (password.length < 8 || password.length > 200) return fail(400, "Use a password of at least 8 characters.");
+      const name = String(body.name || "").trim().slice(0, 80) || null;
+      const exists = await db.prepare("SELECT id FROM users WHERE email = ?").bind(email).first();
+      if (exists) return fail(409, "An account with this email already exists. Log in instead.");
+      const row = await db.prepare("INSERT INTO users (email, name, pass_hash, created_at) VALUES (?, ?, ?, ?) RETURNING id")
+        .bind(email, name, await hashPassword(password), Date.now()).first();
+      return json(200, { ok: true }, { "Set-Cookie": await startSession(db, row.id) });
+    }
+
+    const user = await db.prepare("SELECT id, pass_hash, disabled FROM users WHERE email = ?").bind(email).first();
+    // Same work and message whether or not the email exists.
+    const valid = await checkPassword(password, user?.pass_hash || `pbkdf2-sha256$${PBKDF2_ITERATIONS}$AAAAAAAAAAAAAAAAAAAAAA==$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=`);
+    if (!user || !valid) {
+      await recordAttempt(db, ip);
+      return fail(401, "Wrong email or password.");
+    }
+    if (user.disabled) return fail(403, "This account has been disabled.");
+    return json(200, { ok: true }, { "Set-Cookie": await startSession(db, user.id) });
+  }
+
+  if (method === "POST" && path === "/auth/logout") {
+    const token = readCookie(request);
+    if (token) await db.prepare("DELETE FROM sessions WHERE token_hash = ?").bind(await sha256(token)).run();
+    return json(200, { ok: true }, { "Set-Cookie": cookieHeader("", 0) });
+  }
+
+  const user = await sessionUser(request, db);
+  if (!user) return fail(401, "Log in first.");
+
+  if (method === "GET" && path === "/api/me") {
+    const keys = await db.prepare(
+      "SELECT id, name, prefix, created_at, last_used, revoked_at FROM api_keys WHERE user_id = ? ORDER BY revoked_at IS NOT NULL, created_at DESC",
+    ).bind(user.id).all();
+    return json(200, { user, keys: keys.results, usage: await userUsage(db, user.id) });
+  }
+
+  if (method === "POST" && path === "/api/keys") {
+    let body = {};
+    try {
+      body = await request.json();
+    } catch {}
+    const name = String(body.name || "").trim().slice(0, 60) || "My key";
+    const live = await db.prepare("SELECT COUNT(*) AS n FROM api_keys WHERE user_id = ? AND revoked_at IS NULL").bind(user.id).first();
+    if ((live?.n || 0) >= 20) return fail(400, "You can have at most 20 active keys. Revoke one first.");
+    const key = KEY_PREFIX + randomToken(32);
+    const row = await db.prepare("INSERT INTO api_keys (user_id, name, key_hash, prefix, created_at) VALUES (?, ?, ?, ?, ?) RETURNING id")
+      .bind(user.id, name, await sha256(key), key.slice(0, KEY_PREFIX.length + 6), Date.now()).first();
+    return json(200, { id: row.id, name, key }); // the only time the full key is returned
+  }
+
+  const revoke = path.match(/^\/api\/keys\/(\d+)\/revoke$/);
+  if (method === "POST" && revoke) {
+    const res = await db.prepare("UPDATE api_keys SET revoked_at = ? WHERE id = ? AND user_id = ? AND revoked_at IS NULL")
+      .bind(Date.now(), Number(revoke[1]), user.id).run();
+    if (!res.meta.changes) return fail(404, "Key not found");
+    KEY_CACHE.clear(); // this instance stops accepting it at once; others within KEY_CACHE_MS
+    return json(200, { ok: true });
+  }
+
+  return fail(404, "Not found");
+}
+
+// ---- Admin (dashboard, master key) ------------------------------------------------------------
+export async function adminUsers(db) {
+  const today = dayOffset(0), d7 = dayOffset(6), d30 = dayOffset(29);
+  const sums = `
+      COALESCE(SUM(CASE WHEN d.day = ?1 THEN d.requests END), 0) AS requests_today,
+      COALESCE(SUM(CASE WHEN d.day = ?1 THEN d.tokens_in + d.tokens_out END), 0) AS tokens_today,
+      COALESCE(SUM(CASE WHEN d.day >= ?2 THEN d.requests END), 0) AS requests_7d,
+      COALESCE(SUM(CASE WHEN d.day >= ?2 THEN d.tokens_in + d.tokens_out END), 0) AS tokens_7d,
+      COALESCE(SUM(CASE WHEN d.day >= ?3 THEN d.requests END), 0) AS requests_30d,
+      COALESCE(SUM(CASE WHEN d.day >= ?3 THEN d.tokens_in + d.tokens_out END), 0) AS tokens_30d,
+      COALESCE(SUM(CASE WHEN d.day >= ?3 THEN d.failed END), 0) AS failed_30d,
+      COALESCE(SUM(d.tokens_in + d.tokens_out), 0) AS tokens_total`;
+  const [users, owner, daily] = await Promise.all([
+    db.prepare(
+      `SELECT u.id, u.email, u.name, u.created_at, u.last_login, u.disabled,
+              (SELECT COUNT(*) FROM api_keys k WHERE k.user_id = u.id AND k.revoked_at IS NULL) AS keys,
+              (SELECT MAX(last_used) FROM api_keys k WHERE k.user_id = u.id) AS last_used, ${sums}
+         FROM users u LEFT JOIN usage_daily d ON d.user_id = u.id
+        GROUP BY u.id ORDER BY tokens_30d DESC, u.created_at DESC`,
+    ).bind(today, d7, d30).all(),
+    db.prepare(`SELECT 0 AS id, ${sums} FROM usage_daily d WHERE d.user_id = 0`).bind(today, d7, d30).first(),
+    db.prepare(
+      `SELECT day, COUNT(DISTINCT user_id) AS users, SUM(requests) AS requests, SUM(tokens_in + tokens_out) AS tokens
+         FROM usage_daily WHERE day >= ? GROUP BY day ORDER BY day`,
+    ).bind(d30).all(),
+  ]);
+  return { today, users: users.results, owner, daily: daily.results };
+}
+
+export async function setUserDisabled(db, id, disabled) {
+  const stmts = [db.prepare("UPDATE users SET disabled = ? WHERE id = ?").bind(disabled ? 1 : 0, id)];
+  if (disabled) stmts.push(db.prepare("DELETE FROM sessions WHERE user_id = ?").bind(id));
+  const [res] = await db.batch(stmts);
+  KEY_CACHE.clear(); // takes effect at once on this instance; others within KEY_CACHE_MS (15s for re-enabled keys)
+  return res.meta.changes > 0;
+}

@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Free LLM API</title>
+<style>
+  :root {
+    --bg: #f7f7f5; --panel: #ffffff; --text: #1d1d1b; --muted: #6b6b66; --line: #e4e4df; --grid: #eeeeea;
+    --accent: #2f5fa8; --accent-text: #ffffff; --ok: #1f7a4d; --ok-bg: #e6f4ec; --fail: #b42318; --fail-bg: #fdecea;
+    --warn-bg: #fff4d6; --warn: #9a6700; --bar: #3a6fc4; --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #141413; --panel: #1d1d1b; --text: #ecece8; --muted: #9a9a93; --line: #2e2e2b; --grid: #262624;
+      --accent: #8fb2ee; --accent-text: #10203a; --ok: #5cc48d; --ok-bg: #16301f; --fail: #f2837a; --fail-bg: #3a1a17;
+      --warn-bg: #352a10; --warn: #e8b84a; --bar: #7ea6ea;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  [hidden] { display: none !important; }
+  header { display: flex; align-items: center; gap: 12px; padding: 16px 24px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  header h1 { font-size: 17px; margin: 0; }
+  header .right { margin-left: auto; display: flex; gap: 10px; align-items: center; color: var(--muted); font-size: 13px; }
+  main { max-width: 1040px; margin: 0 auto; padding: 24px; display: grid; gap: 16px; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; }
+  h2 { font-size: 15px; margin: 0 0 4px; }
+  .hint { color: var(--muted); font-size: 13px; margin: 0 0 12px; }
+  label { display: block; font-size: 13px; font-weight: 500; margin: 10px 0 4px; }
+  input { width: 100%; font: inherit; padding: 8px 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--bg); color: var(--text); }
+  input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+  button { font: inherit; font-size: 13px; padding: 7px 14px; border-radius: 7px; border: 1px solid var(--line); background: var(--panel); color: var(--text); cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 600; }
+  button.danger { color: var(--fail); }
+  button:disabled { opacity: .6; cursor: default; }
+  .auth { max-width: 420px; margin: 48px auto; }
+  .tabs { display: flex; gap: 4px; margin-bottom: 8px; }
+  .tabs button { flex: 1; }
+  .tabs button[aria-selected=true] { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+  .error { color: var(--fail); background: var(--fail-bg); border-radius: 7px; padding: 8px 10px; font-size: 13px; margin-top: 10px; }
+  .note { background: var(--warn-bg); color: var(--text); border-radius: 7px; padding: 10px 12px; font-size: 13px; }
+  .row { display: flex; gap: 8px; align-items: flex-end; flex-wrap: wrap; }
+  .row > .grow { flex: 1; min-width: 200px; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); }
+  th { font-size: 12px; color: var(--muted); font-weight: 600; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  code, .mono { font-family: var(--mono); font-size: 12.5px; }
+  pre { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; overflow: auto; font: 12.5px/1.5 var(--mono); margin: 6px 0 0; }
+  .newkey { border: 1px solid var(--ok); background: var(--ok-bg); border-radius: 8px; padding: 12px; margin-top: 12px; }
+  .newkey .k { font: 13px var(--mono); word-break: break-all; margin: 6px 0 8px; }
+  .badge { font: 600 11px var(--mono); padding: 1px 7px; border-radius: 999px; }
+  .b-ok { color: var(--ok); background: var(--ok-bg); } .b-off { color: var(--muted); background: var(--bg); }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
+  .tile { border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; }
+  .tile .label { font-size: 12px; color: var(--muted); }
+  .tile .value { font-size: 24px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .tile .sub { font-size: 12px; color: var(--muted); }
+  .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+  .chart-wrap { position: relative; margin-top: 12px; }
+  svg { display: block; width: 100%; height: 180px; overflow: visible; }
+  .axis { font-size: 11px; fill: var(--muted); font-variant-numeric: tabular-nums; }
+  .gridline { stroke: var(--grid); } .baseline { stroke: var(--line); }
+  .tip { position: absolute; pointer-events: none; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px 9px;
+         font-size: 12px; box-shadow: 0 2px 8px rgba(0,0,0,.12); white-space: nowrap; display: none; }
+  details { margin-top: 8px; font-size: 12px; } summary { cursor: pointer; color: var(--muted); }
+  .models { display: flex; flex-wrap: wrap; gap: 6px; }
+  .models code { border: 1px solid var(--line); border-radius: 6px; padding: 2px 8px; }
+  dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; margin: 0; }
+  dt { color: var(--muted); font-size: 13px; } dd { margin: 0; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Free LLM API</h1>
+  <div class="right" id="who" hidden><span id="email"></span><button id="logout">Log out</button></div>
+</header>
+
+<!-- Logged out -->
+<div class="auth" id="auth" hidden>
+  <section>
+    <div class="tabs" role="tablist">
+      <button role="tab" id="tab-login" aria-selected="true">Log in</button>
+      <button role="tab" id="tab-signup" aria-selected="false">Create account</button>
+    </div>
+    <p class="hint" id="auth-hint">One OpenAI-compatible API key for free models (Gemini, Groq, OpenRouter, Ollama Cloud) with automatic fallback.</p>
+    <form id="auth-form">
+      <div id="name-field" hidden><label for="name">Name (optional)</label><input id="name" autocomplete="name" maxlength="80"></div>
+      <label for="em">Email</label><input id="em" type="email" autocomplete="email" required>
+      <label for="pw">Password</label><input id="pw" type="password" autocomplete="current-password" required minlength="8">
+      <div class="error" id="auth-error" hidden></div>
+      <p><button class="primary" id="auth-submit" type="submit" style="width:100%">Log in</button></p>
+    </form>
+    <p class="note">Requests are answered by the free tiers of these providers, which may use prompts to improve their models. Don't send passwords, personal or confidential data.</p>
+  </section>
+</div>
+
+<!-- Logged in -->
+<main id="app" hidden>
+  <section>
+    <h2>Your API keys</h2>
+    <p class="hint">Use a key as the Bearer token / API key. Each key is shown once when you create it; we only store a fingerprint of it.</p>
+    <form class="row" id="key-form">
+      <div class="grow"><label for="key-name">Key name</label><input id="key-name" placeholder="e.g. Hermes laptop" maxlength="60"></div>
+      <button class="primary" type="submit">Create key</button>
+    </form>
+    <div class="newkey" id="newkey" hidden>
+      <strong>Copy your new key now.</strong> You won't be able to see it again.
+      <div class="k" id="newkey-value"></div>
+      <button id="copy-key">Copy</button> <button id="hide-key">Done</button>
+    </div>
+    <div class="error" id="key-error" hidden></div>
+    <table style="margin-top:12px"><thead><tr><th>Name</th><th>Key</th><th>Created</th><th>Last used</th><th class="num">Tokens (30 days)</th><th></th></tr></thead>
+      <tbody id="keys"></tbody></table>
+  </section>
+
+  <section>
+    <h2>Your usage</h2>
+    <p class="hint">Counted per day (UTC). "Answered" counts successful replies; "provider errors" are attempts that failed and were passed to the next provider.</p>
+    <div class="tiles" id="tiles"></div>
+    <div class="chart-wrap"><svg id="chart" role="img" aria-label="Tokens per day, last 30 days"></svg><div class="tip" id="tip"></div></div>
+    <details><summary>Show as table</summary><table id="days-table"><thead><tr><th>Day</th><th class="num">Answered</th><th class="num">Provider errors</th><th class="num">Tokens in</th><th class="num">Tokens out</th></tr></thead><tbody></tbody></table></details>
+  </section>
+
+  <div class="grid2">
+    <section>
+      <h2>By provider · last 30 days</h2>
+      <table><thead><tr><th>Provider</th><th class="num">Answered</th><th class="num">Errors</th><th class="num">Tokens</th></tr></thead><tbody id="providers"></tbody></table>
+    </section>
+    <section>
+      <h2>How to use</h2>
+      <dl>
+        <dt>Base URL</dt><dd><code id="base-v1"></code> <span class="hint">(apps that add <code>/v1</code> themselves, like Hermes "OpenAI Compatible": <code id="base"></code>)</span></dd>
+        <dt>API key</dt><dd>one of your keys above</dd>
+        <dt>Models</dt><dd class="models"><code>auto-chat</code><code>gemini</code><code>groq-chat</code><code>openrouter-chat</code><code>ollama</code><code>embed</code></dd>
+      </dl>
+      <p class="hint" style="margin-top:10px"><code>auto-chat</code> picks a provider by request size; naming a provider tries it first, then the others.</p>
+      <pre id="curl"></pre>
+      <pre id="py"></pre>
+    </section>
+  </div>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const SVG = "http://www.w3.org/2000/svg";
+const NAMES = { gemini: "Gemini", groq: "Groq", openrouter: "OpenRouter", ollama: "Ollama Cloud", embed: "Embeddings" };
+const fmtNum = (n) => Number(n || 0).toLocaleString();
+const fmtDate = (ts) => (ts ? new Date(ts).toLocaleString(undefined, { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "never");
+function el(tag, attrs = {}, text) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  if (text != null) e.textContent = text;
+  return e;
+}
+function sv(tag, attrs = {}, text) {
+  const e = document.createElementNS(SVG, tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  if (text != null) e.textContent = text;
+  return e;
+}
+async function call(method, path, body) {
+  const res = await fetch(path, { method, credentials: "same-origin", headers: body ? { "Content-Type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw Object.assign(new Error(data.error || "Request failed (" + res.status + ")"), { status: res.status });
+  return data;
+}
+
+// ---- log in / sign up ----
+let mode = "login";
+function setMode(m) {
+  mode = m;
+  $("tab-login").setAttribute("aria-selected", m === "login");
+  $("tab-signup").setAttribute("aria-selected", m === "signup");
+  $("name-field").hidden = m !== "signup";
+  $("auth-submit").textContent = m === "login" ? "Log in" : "Create account";
+  $("pw").autocomplete = m === "login" ? "current-password" : "new-password";
+  $("pw").placeholder = m === "signup" ? "at least 8 characters" : "";
+  $("auth-error").hidden = true;
+}
+$("tab-login").onclick = () => setMode("login");
+$("tab-signup").onclick = () => setMode("signup");
+$("auth-form").onsubmit = async (e) => {
+  e.preventDefault();
+  $("auth-submit").disabled = true; $("auth-error").hidden = true;
+  try {
+    await call("POST", "/auth/" + mode, { email: $("em").value, password: $("pw").value, name: $("name").value });
+    $("pw").value = "";
+    await load();
+  } catch (err) {
+    $("auth-error").textContent = err.message; $("auth-error").hidden = false;
+  } finally { $("auth-submit").disabled = false; }
+};
+$("logout").onclick = async () => { await call("POST", "/auth/logout", {}).catch(() => {}); show(false); };
+
+function show(loggedIn) {
+  $("auth").hidden = loggedIn; $("app").hidden = !loggedIn; $("who").hidden = !loggedIn;
+}
+
+// ---- keys ----
+$("key-form").onsubmit = async (e) => {
+  e.preventDefault(); $("key-error").hidden = true;
+  try {
+    const k = await call("POST", "/api/keys", { name: $("key-name").value });
+    $("newkey-value").textContent = k.key; $("newkey").hidden = false; $("key-name").value = "";
+    fillSnippets(k.key);
+    await load();
+  } catch (err) { $("key-error").textContent = err.message; $("key-error").hidden = false; }
+};
+$("copy-key").onclick = async () => {
+  try { await navigator.clipboard.writeText($("newkey-value").textContent); $("copy-key").textContent = "Copied"; setTimeout(() => ($("copy-key").textContent = "Copy"), 1500); } catch {}
+};
+$("hide-key").onclick = () => { $("newkey").hidden = true; $("newkey-value").textContent = ""; fillSnippets(); };
+
+function renderKeys(keys, byKey) {
+  const tokens = new Map(byKey.map((k) => [k.key_id, (k.tokens_in || 0) + (k.tokens_out || 0)]));
+  const tb = $("keys"); tb.replaceChildren();
+  if (!keys.length) { const tr = el("tr"); tr.append(el("td", { colspan: 6, class: "hint" }, "No keys yet. Create one above.")); tb.append(tr); return; }
+  for (const k of keys) {
+    const tr = el("tr");
+    const name = el("td", {}, k.name + " ");
+    if (k.revoked_at) name.append(el("span", { class: "badge b-off" }, "revoked"));
+    tr.append(name, el("td", { class: "mono" }, k.prefix + "…"), el("td", {}, fmtDate(k.created_at)), el("td", {}, fmtDate(k.last_used)), el("td", { class: "num" }, fmtNum(tokens.get(k.id))));
+    const act = el("td", { class: "num" });
+    if (!k.revoked_at) {
+      const b = el("button", { class: "danger" }, "Revoke");
+      b.onclick = async () => {
+        if (!confirm(`Revoke "${k.name}"? Apps using it stop working within a minute.`)) return;
+        await call("POST", `/api/keys/${k.id}/revoke`, {}).catch((err) => alert(err.message));
+        load();
+      };
+      act.append(b);
+    }
+    tr.append(act); tb.append(tr);
+  }
+}
+
+// ---- usage ----
+function renderUsage(u) {
+  const byDay = new Map(u.days.map((d) => [d.day, d]));
+  const days = [];
+  for (let i = 29; i >= 0; i--) {
+    const day = new Date(Date.now() - i * 86400e3).toISOString().slice(0, 10);
+    const d = byDay.get(day) || {};
+    days.push({ day, requests: d.requests || 0, failed: d.failed || 0, tin: d.tokens_in || 0, tout: d.tokens_out || 0 });
+  }
+  const sum = (list, f) => list.reduce((a, d) => a + f(d), 0);
+  const last7 = days.slice(-7), today = days[days.length - 1];
+  const tile = (label, value, sub) => { const t = el("div", { class: "tile" }); t.append(el("div", { class: "label" }, label), el("div", { class: "value" }, value), el("div", { class: "sub" }, sub)); return t; };
+  $("tiles").replaceChildren(
+    tile("Today", fmtNum(today.tin + today.tout) + " tokens", fmtNum(today.requests) + " answered"),
+    tile("Last 7 days", fmtNum(sum(last7, (d) => d.tin + d.tout)) + " tokens", fmtNum(sum(last7, (d) => d.requests)) + " answered"),
+    tile("Last 30 days", fmtNum(sum(days, (d) => d.tin + d.tout)) + " tokens", fmtNum(sum(days, (d) => d.requests)) + " answered"),
+    tile("All time", fmtNum((u.total.tokens_in || 0) + (u.total.tokens_out || 0)) + " tokens", fmtNum(u.total.requests) + " answered"),
+  );
+  drawChart(days);
+  $("days-table").tBodies[0].replaceChildren(...days.filter((d) => d.requests || d.failed).reverse().map((d) => {
+    const tr = el("tr"); tr.append(el("td", {}, d.day), ...[d.requests, d.failed, d.tin, d.tout].map((v) => el("td", { class: "num" }, fmtNum(v)))); return tr;
+  }));
+  const tb = $("providers"); tb.replaceChildren();
+  if (!u.by_provider.length) { const tr = el("tr"); tr.append(el("td", { colspan: 4, class: "hint" }, "No requests yet.")); tb.append(tr); }
+  for (const p of u.by_provider) {
+    const tr = el("tr");
+    tr.append(el("td", {}, NAMES[p.provider] || p.provider), el("td", { class: "num" }, fmtNum(p.requests)), el("td", { class: "num" }, fmtNum(p.failed)), el("td", { class: "num" }, fmtNum((p.tokens_in || 0) + (p.tokens_out || 0))));
+    tb.append(tr);
+  }
+}
+
+let lastDays = [];
+function drawChart(days) {
+  lastDays = days;
+  const svg = $("chart"), W = svg.clientWidth || 900, H = 180, padL = 52, padB = 22, padT = 8;
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.replaceChildren();
+  const vals = days.map((d) => d.tin + d.tout);
+  const max = Math.max(1, ...vals);
+  const mag = Math.pow(10, Math.floor(Math.log10(max / 4 || 1)));
+  const step = Math.max(1, Math.ceil(max / 4 / mag) * mag), top = Math.ceil(max / step) * step;
+  const y = (v) => padT + (H - padT - padB) * (1 - v / top);
+  const short = (v) => (v >= 1e6 ? +(v / 1e6).toFixed(1) + "M" : v >= 1e3 ? +(v / 1e3).toFixed(1) + "K" : String(v));
+  for (let v = 0; v <= top; v += step) {
+    svg.append(sv("line", { class: v ? "gridline" : "baseline", x1: padL, x2: W, y1: y(v), y2: y(v) }));
+    svg.append(sv("text", { class: "axis", x: padL - 6, y: y(v) + 4, "text-anchor": "end" }, short(v)));
+  }
+  const slot = (W - padL) / days.length, bw = Math.max(3, Math.min(22, slot * 0.6)), tip = $("tip");
+  days.forEach((d, i) => {
+    const v = vals[i], x = padL + i * slot + (slot - bw) / 2;
+    if (v) {
+      const h = y(0) - y(v), r = Math.min(4, bw / 2, h);
+      svg.append(sv("path", { d: `M${x},${y(0)} V${y(v) + r} Q${x},${y(v)} ${x + r},${y(v)} H${x + bw - r} Q${x + bw},${y(v)} ${x + bw},${y(v) + r} V${y(0)} Z`, fill: "var(--bar)" }));
+    }
+    if (i % 5 === 0 || i === days.length - 1) svg.append(sv("text", { class: "axis", x: x + bw / 2, y: H - 6, "text-anchor": "middle" }, new Date(d.day + "T00:00:00Z").toLocaleDateString(undefined, { day: "numeric", month: "short", timeZone: "UTC" })));
+    const hit = sv("rect", { x: padL + i * slot, y: padT, width: slot, height: H - padT - padB, fill: "transparent" });
+    hit.onmousemove = (e) => {
+      tip.replaceChildren(el("div", {}, d.day), el("div", {}, `Tokens: ${fmtNum(v)} (${fmtNum(d.tin)} in, ${fmtNum(d.tout)} out)`), el("div", {}, `Answered: ${fmtNum(d.requests)}`));
+      const box = svg.parentElement.getBoundingClientRect();
+      tip.style.display = "block";
+      tip.style.left = Math.min(box.width - tip.offsetWidth, Math.max(0, e.clientX - box.left + 12)) + "px";
+      tip.style.top = Math.max(0, e.clientY - box.top - tip.offsetHeight - 8) + "px";
+    };
+    hit.onmouseleave = () => (tip.style.display = "none");
+    svg.append(hit);
+  });
+}
+window.addEventListener("resize", () => lastDays.length && drawChart(lastDays));
+
+function fillSnippets(key) {
+  const k = key || "YOUR_KEY";
+  $("base").textContent = location.origin; $("base-v1").textContent = location.origin + "/v1";
+  $("curl").textContent = `curl ${location.origin}/v1/chat/completions \\\n  -H "Authorization: Bearer ${k}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model":"auto-chat","messages":[{"role":"user","content":"Hello"}]}'`;
+  $("py").textContent = `from openai import OpenAI\nclient = OpenAI(base_url="${location.origin}/v1", api_key="${k}")\nprint(client.chat.completions.create(model="auto-chat",\n      messages=[{"role": "user", "content": "Hello"}]).choices[0].message.content)`;
+}
+
+async function load() {
+  try {
+    const me = await call("GET", "/api/me");
+    $("email").textContent = me.user.name ? `${me.user.name} · ${me.user.email}` : me.user.email;
+    renderKeys(me.keys, me.usage.by_key); renderUsage(me.usage);
+    if ($("newkey").hidden) fillSnippets();
+    show(true);
+  } catch (err) {
+    if (err.status === 401) { show(false); setMode(mode); } else { alert(err.message); }
+  }
+}
+load();
+setInterval(() => { if (!$("app").hidden && document.visibilityState === "visible") load(); }, 30000);
+</script>
+</body>
+</html>

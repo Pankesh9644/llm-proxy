@@ -1,11 +1,14 @@
 import LOGS_HTML from "../../pages/logs.html"; // pages shared with the local Docker proxy
 import DASHBOARD_HTML from "../../pages/dashboard.html";
 import FRIENDLY_JS from "../../pages/friendly.js"; // imported as text (see wrangler.toml)
+import APP_HTML from "./app.html"; // sign-up / log-in / API keys / usage page for users
+import { handleAccount, lookupKey, usageStatements, adminUsers, setUserDisabled, sameSite } from "./accounts.js";
 
 // OpenAI-compatible LLM proxy on Cloudflare Workers (free plan).
 // One URL for Hermes; each request tries Gemini -> Groq -> OpenRouter -> Ollama Cloud and returns the first
 // provider that answers. Keys are Worker secrets (wrangler secret put), never in this file.
 // One log line per attempt: watch live with `npx wrangler tail`.
+// Users sign up at / and create their own keys (sk-llm-...); the master key keeps working for the owner.
 
 const PROVIDERS = {
   gemini: {
@@ -130,10 +133,10 @@ function estimateInputTokens(body) {
   return Math.ceil(text.length / 4);
 }
 
-function autoChain(body) {
+function autoChain(body, who) {
   const tokens = estimateInputTokens(body);
   const tier = tokens <= SMALL_MAX_TOKENS ? "small" : tokens <= MEDIUM_MAX_TOKENS ? "medium" : "large";
-  emit("ROUTE", `ROUTE auto-chat  tier=${tier}  input~${tokens} tokens  order=${TIERS[tier].join(" > ")}`, { provider: TIERS[tier][0] });
+  emit("ROUTE", `ROUTE auto-chat  tier=${tier}  input~${tokens} tokens  order=${TIERS[tier].join(" > ")}`, { provider: TIERS[tier][0], ...whoFields(who) });
   return TIERS[tier];
 }
 
@@ -150,6 +153,9 @@ const openaiError = (status, message, type = "proxy_error") => json(status, { er
 const LOG_BUFFER = []; // lines not yet written to D1 (shared by concurrent requests; each line written once)
 const LOG_RETENTION_MS = 3 * 24 * 3600 * 1000;
 
+// Who made a request: { user_id, key_id, email }. user_id 0 = the master key (owner).
+const whoFields = (who) => (who ? { user_id: who.user_id, key_id: who.key_id } : {});
+
 function emit(level, message, fields = {}) {
   console.log(`[llm-request] ${message}`);
   LOG_BUFFER.push({ ts: Date.now(), level, message, ...fields });
@@ -160,11 +166,12 @@ async function flushLogs(env) {
   const rows = LOG_BUFFER.splice(0, LOG_BUFFER.length);
   try {
     const stmt = env.LOGS_DB.prepare(
-      "INSERT INTO logs (ts, level, provider, model, seconds, tokens_in, tokens_out, message) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO logs (ts, level, provider, model, seconds, tokens_in, tokens_out, message, user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
     );
     const batch = rows.map((r) =>
-      stmt.bind(r.ts, r.level, r.provider ?? null, r.model ?? null, r.seconds ?? null, r.tokens_in ?? null, r.tokens_out ?? null, r.message),
+      stmt.bind(r.ts, r.level, r.provider ?? null, r.model ?? null, r.seconds ?? null, r.tokens_in ?? null, r.tokens_out ?? null, r.message, r.user_id ?? null),
     );
+    batch.push(...usageStatements(env.LOGS_DB, rows));
     if (Math.random() < 0.02) batch.push(env.LOGS_DB.prepare("DELETE FROM logs WHERE ts < ?").bind(Date.now() - LOG_RETENTION_MS));
     await env.LOGS_DB.batch(batch);
   } catch (err) {
@@ -172,24 +179,23 @@ async function flushLogs(env) {
   }
 }
 
-function log(status, group, model, ms, extra = "", usage) {
+function log(status, group, model, ms, extra = "", usage, who) {
   emit(status, `${status.padEnd(4)} group=${group.padEnd(10)} model=${model}  ${(ms / 1000).toFixed(2)}s${usageText(usage)}${extra}`, {
     provider: group,
     model,
     seconds: Math.round(ms) / 1000,
     tokens_in: usage?.prompt_tokens,
     tokens_out: usage?.completion_tokens,
+    ...whoFields(who),
   });
 }
 
-function authorized(request, env) {
-  const expected = env.MASTER_KEY;
-  if (!expected) return false; // refuse everything until a master key is set
-  const given = (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
-  if (given.length !== expected.length) return false;
-  let diff = 0;
-  for (let i = 0; i < given.length; i++) diff |= given.charCodeAt(i) ^ expected.charCodeAt(i);
-  return diff === 0;
+// API caller: the master key (owner, user_id 0) or a user's personal key. null = refused.
+async function authenticate(request, env, ctx) {
+  const given = (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "").trim();
+  if (!given) return null;
+  if (env.MASTER_KEY && sameSecret(given, env.MASTER_KEY)) return { user_id: 0, key_id: 0, email: "owner" };
+  return env.LOGS_DB ? lookupKey(env.LOGS_DB, given, ctx) : null;
 }
 
 // ---- Credit / limit tracking -------------------------------------------------------------
@@ -355,7 +361,7 @@ function loggedStream(body, onDone) {
   );
 }
 
-async function chatCompletions(request, env, ctx) {
+async function chatCompletions(request, env, ctx, who) {
   let body;
   try {
     body = await request.json();
@@ -364,7 +370,7 @@ async function chatCompletions(request, env, ctx) {
   }
   const requested = String(body.model || "gemini");
   const group = MODEL_NAMES[requested] || OLD_NAMES[requested];
-  const chain = group === "auto" ? autoChain(body) : CHAINS[group];
+  const chain = group === "auto" ? autoChain(body, who) : CHAINS[group];
   if (!chain) return openaiError(404, `Unknown model '${requested}'. Use one of: ${Object.keys(MODEL_NAMES).join(", ")}`, "invalid_request_error");
 
   await loadSharedState(env);
@@ -382,7 +388,7 @@ async function chatCompletions(request, env, ctx) {
     if (why) skipped.push(`${p} (${why})`);
     else usable.push(p);
   }
-  if (skipped.length) emit("SKIP", `SKIP  ${skipped.join(", ")}`);
+  if (skipped.length) emit("SKIP", `SKIP  ${skipped.join(", ")}`, whoFields(who));
   if (!usable.length) {
     if (tooLarge.length === chain.length) {
       return json(413, { error: { message: `Request too large for every provider (~${needed} tokens). Shorten the prompt or chat history.`, type: "request_too_large", code: "context_length_exceeded" } }, { "x-should-retry": "false" });
@@ -397,7 +403,7 @@ async function chatCompletions(request, env, ctx) {
     const label = `${name}/${p.model}`;
     const started = Date.now();
     if (!env[p.key]) {
-      log("SKIP", name, label, 0, `  error=${p.key} is not set`);
+      log("SKIP", name, label, 0, `  error=${p.key} is not set`, undefined, who);
       continue;
     }
     const controller = new AbortController();
@@ -413,7 +419,7 @@ async function chatCompletions(request, env, ctx) {
     } catch (e) {
       clearTimeout(timer);
       last = { status: 504, message: `${name}: ${e.name === "AbortError" ? "timed out" : e.message}` };
-      log("FAIL", name, label, Date.now() - started, `  error=${last.message}`);
+      log("FAIL", name, label, Date.now() - started, `  error=${last.message}`, undefined, who);
       continue;
     }
     clearTimeout(timer);
@@ -423,7 +429,7 @@ async function chatCompletions(request, env, ctx) {
       const full = (await upstream.text()).replace(/\s+/g, " ");
       const text = full.slice(0, 300);
       last = { status: upstream.status, message: `${name} returned ${upstream.status}: ${text}` };
-      log("FAIL", name, label, Date.now() - started, `  status=${upstream.status}  error=${text.slice(0, 160)}`);
+      log("FAIL", name, label, Date.now() - started, `  status=${upstream.status}  error=${text.slice(0, 160)}`, undefined, who);
       const reason = classify(upstream.status, full);
       if (reason) {
         markExhausted(name, reason, retryAfterSeconds(upstream.headers, full));
@@ -440,7 +446,7 @@ async function chatCompletions(request, env, ctx) {
     save();
     if (body.stream) {
       const stream = loggedStream(upstream.body, (usage) => {
-        log("OK", name, label, Date.now() - started, "  stream", usage);
+        log("OK", name, label, Date.now() - started, "  stream", usage, who);
         ctx.waitUntil(flushLogs(env));
       });
       return new Response(stream, {
@@ -450,7 +456,7 @@ async function chatCompletions(request, env, ctx) {
     }
     const data = await upstream.json();
     if (name === "gemini") rememberSignatures(data?.choices?.[0]?.message);
-    log("OK", name, label, Date.now() - started, "", data.usage);
+    log("OK", name, label, Date.now() - started, "", data.usage, who);
     return json(200, data, headers);
   }
   save();
@@ -459,7 +465,7 @@ async function chatCompletions(request, env, ctx) {
   return openaiError(last.status >= 400 ? last.status : 502, `All providers failed. Last error: ${last.message}`);
 }
 
-async function embeddings(request, env) {
+async function embeddings(request, env, who) {
   let body;
   try {
     body = await request.json();
@@ -478,7 +484,7 @@ async function embeddings(request, env) {
   const text = await upstream.text();
   if (!upstream.ok) {
     const reason = classify(upstream.status, text);
-    log("FAIL", "embed", label, Date.now() - started, `  status=${upstream.status}  error=${text.replace(/\s+/g, " ").slice(0, 160)}`);
+    log("FAIL", "embed", label, Date.now() - started, `  status=${upstream.status}  error=${text.replace(/\s+/g, " ").slice(0, 160)}`, undefined, who);
     const message = reason ? `Embedding credit limit reached on gemini: ${REASON_TEXT[reason]}. Embeddings never switch provider (vectors from different models can't be mixed).` : `Embedding failed: gemini returned ${upstream.status}: ${text.slice(0, 300)}`;
     return json(reason ? 429 : upstream.status, { error: { message, type: reason ? "credit_limit_exceeded" : "proxy_error", code: String(upstream.status) } }, reason ? { "x-should-retry": "false" } : {});
   }
@@ -487,7 +493,9 @@ async function embeddings(request, env) {
   const first = data.data?.[0]?.embedding;
   // base64 vectors (OpenAI SDK default) are 4-byte floats: dims = decoded bytes / 4
   const dims = typeof first === "string" ? Math.floor((first.replace(/=+$/, "").length * 3) / 4 / 4) : first?.length ?? "?";
-  log("OK", "embed", label, Date.now() - started, `  vectors=${n}  dims=${dims}`);
+  // Gemini's embedding API reports no usage; count input as ~4 characters per token.
+  const inputTokens = Math.ceil(JSON.stringify(body.input ?? "").length / 4);
+  log("OK", "embed", label, Date.now() - started, `  vectors=${n}  dims=${dims}`, { prompt_tokens: data.usage?.prompt_tokens ?? inputTokens, completion_tokens: 0, total_tokens: data.usage?.prompt_tokens ?? inputTokens }, who);
   return new Response(text, { status: 200, headers: { "Content-Type": "application/json", "x-llm-provider": "gemini", "x-llm-model": EMBED.model } });
 }
 
@@ -552,7 +560,9 @@ async function handleLogs(request, env, url) {
     const after = Number(url.searchParams.get("after") || 0);
     const limit = Math.min(500, Number(url.searchParams.get("limit") || 300));
     const { results } = await env.LOGS_DB.prepare(
-      "SELECT id, ts, level, provider, model, seconds, tokens_in, tokens_out, message FROM logs WHERE id > ? ORDER BY id DESC LIMIT ?",
+      `SELECT l.id, l.ts, l.level, l.provider, l.model, l.seconds, l.tokens_in, l.tokens_out, l.message,
+              CASE WHEN l.user_id = 0 THEN 'owner' ELSE u.email END AS user
+         FROM logs l LEFT JOIN users u ON u.id = l.user_id WHERE l.id > ? ORDER BY l.id DESC LIMIT ?`,
     ).bind(after, limit).all();
     return json(200, { rows: results }, noStore);
   }
@@ -579,6 +589,14 @@ async function handleLogs(request, env, url) {
     ).bind(Math.trunc(off), Date.now() - 24 * 3600 * 1000).all();
     return json(200, { rows: results }, noStore);
   }
+  if (path === "/logs/api/users" && request.method === "GET") return json(200, await adminUsers(env.LOGS_DB), noStore);
+  const toggle = path.match(/^\/logs\/api\/users\/(\d+)$/);
+  if (toggle && request.method === "POST") {
+    if (!sameSite(request)) return json(403, { error: "Cross-site request refused" });
+    const body = await request.json().catch(() => ({}));
+    const found = await setUserDisabled(env.LOGS_DB, Number(toggle[1]), Boolean(body.disabled));
+    return found ? json(200, { ok: true }, noStore) : json(404, { error: "User not found" });
+  }
   if (path === "/logs/api/status") {
     const res = await status(env);
     return new Response(res.body, { status: res.status, headers: { "Content-Type": "application/json", ...noStore } });
@@ -589,13 +607,19 @@ async function handleLogs(request, env, url) {
 export default {
   async fetch(request, env, ctx) {
     const path = new URL(request.url).pathname.replace(/\/+$/, "");
-    if (path === "" || path === "/health") return json(200, { status: "ok" });
+    if (path === "/health") return json(200, { status: "ok" });
     if (path === "/logs" || path === "/dashboard" || path.startsWith("/logs/")) return handleLogs(request, env, new URL(request.url));
-    if (!authorized(request, env)) return openaiError(401, "Invalid or missing API key", "authentication_error");
+    if (request.method === "GET" && (path === "/" || path === "" || path === "/app")) {
+      return new Response(APP_HTML, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
+    }
+    if (path.startsWith("/auth/") || path.startsWith("/api/")) return handleAccount(request, env, path);
+
+    const who = await authenticate(request, env, ctx);
+    if (!who) return openaiError(401, "Invalid or missing API key. Create one at " + new URL(request.url).origin + "/", "authentication_error");
 
     if (request.method === "GET" && path === "/status") return status(env);
     if (request.method === "POST" && (path === "/v1/embeddings" || path === "/embeddings")) {
-      const res = await embeddings(request, env);
+      const res = await embeddings(request, env, who);
       ctx.waitUntil(flushLogs(env));
       return res;
     }
@@ -606,7 +630,7 @@ export default {
       });
     }
     if (request.method === "POST" && (path === "/v1/chat/completions" || path === "/chat/completions")) {
-      const res = await chatCompletions(request, env, ctx);
+      const res = await chatCompletions(request, env, ctx, who);
       ctx.waitUntil(flushLogs(env));
       return res;
     }

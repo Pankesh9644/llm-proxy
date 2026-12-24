@@ -25,7 +25,13 @@ function errorText(msg) {
   return { why: status && !why.includes(status) ? `${why} (${status})` : why, detail: detail.slice(0, 160) };
 }
 
+// Adds who made the request (Cloudflare Worker with user accounts) to answered/failed lines.
 function friendly(r) {
+  const text = describe(r);
+  return r.user && (r.level === "OK" || r.level === "FAIL") ? `${text} · for ${r.user}` : text;
+}
+
+function describe(r) {
   const m = r.message || "";
   const f = (re) => (m.match(re) || [])[1];
   const group = f(/group=(\S+)/), model = (f(/model=(\S+)/) || "").replace(/^[a-z]+\//, "");

@@ -66,6 +66,13 @@
          padding: 6px 9px; font-size: 12px; box-shadow: 0 2px 8px rgba(0,0,0,.12); white-space: nowrap; display: none; }
   .tip b { font-variant-numeric: tabular-nums; }
   details { margin-top: 8px; font-size: 12px; }
+  .controls-row { display: flex; gap: 10px; align-items: center; justify-content: space-between; margin-bottom: 8px; flex-wrap: wrap; }
+  .controls-row input { font: inherit; font-size: 13px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); min-width: 220px; }
+  .scroll-x { overflow-x: auto; }
+  #users td, #users th { white-space: nowrap; }
+  #users .who small { display: block; color: var(--muted); font-size: 12px; }
+  #users button { font: inherit; font-size: 12px; padding: 3px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); cursor: pointer; }
+  #users tr.off td { color: var(--muted); }
   summary { cursor: pointer; color: var(--muted); }
 </style>
 </head>
@@ -82,6 +89,20 @@
     <div class="legend"><span><span class="key" style="background:var(--ok)"></span>Answered</span><span><span class="key" style="background:var(--fail)"></span>Provider errors</span></div>
     <div class="chart-wrap"><svg id="chart" role="img" aria-label="Requests per hour"></svg><div class="tip" id="tip"></div></div>
     <details><summary>Show as table</summary><table id="hourly-table"><thead><tr><th>Hour</th><th class="num">Answered</th><th class="num">Failed</th><th class="num">Tokens</th></tr></thead><tbody></tbody></table></details>
+  </section>
+
+  <section id="users-section" hidden>
+    <h2>Users</h2>
+    <div class="controls-row">
+      <span class="sub" id="users-sub"></span>
+      <input type="search" id="user-q" placeholder="Search email or name">
+    </div>
+    <div class="scroll-x">
+    <table id="users"><thead><tr>
+      <th>User</th><th>Joined</th><th class="num">Keys</th><th>Last used</th>
+      <th class="num">Tokens today</th><th class="num">Tokens 7 days</th><th class="num">Tokens 30 days</th><th class="num">Answered 30 days</th><th class="num">Errors 30 days</th><th class="num">Tokens all time</th><th></th>
+    </tr></thead><tbody></tbody></table>
+    </div>
   </section>
 
   <section>
@@ -270,11 +291,55 @@ function problems(rows) {
   }
 }
 
+let usersData = null;
+const fmtDay = (ts) => (ts ? new Date(ts).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "—");
+const fmtAgo = (ts) => {
+  if (!ts) return "never";
+  const s = (Date.now() - ts) / 1000;
+  return s < 90 ? "just now" : s < 5400 ? Math.round(s / 60) + " min ago" : s < 129600 ? Math.round(s / 3600) + " h ago" : Math.round(s / 86400) + " days ago";
+};
+function users(data) {
+  usersData = data;
+  $("users-section").hidden = false;
+  const active = data.users.filter((u) => u.requests_today > 0).length;
+  $("users-sub").textContent = `${fmtNum(data.users.length)} signed up · ${fmtNum(active)} used it today · days are UTC`;
+  const q = $("user-q").value.trim().toLowerCase();
+  const list = data.users.filter((u) => !q || (u.email + " " + (u.name || "")).toLowerCase().includes(q));
+  const tb = document.querySelector("#users tbody");
+  tb.replaceChildren();
+  const row = (u, label, sub, owner) => {
+    const tr = el("tr", u.disabled ? { class: "off" } : {});
+    const who = el("td", { class: "who" }, label);
+    if (sub) who.append(el("small", {}, sub));
+    tr.append(who, el("td", {}, owner ? "—" : fmtDay(u.created_at)), el("td", { class: "num" }, owner ? "—" : fmtNum(u.keys)), el("td", {}, owner ? "—" : fmtAgo(u.last_used)));
+    for (const v of [u.tokens_today, u.tokens_7d, u.tokens_30d, u.requests_30d, u.failed_30d, u.tokens_total]) tr.append(el("td", { class: "num" }, fmtNum(v || 0)));
+    const act = el("td");
+    if (!owner) {
+      const b = el("button", {}, u.disabled ? "Enable" : "Disable");
+      b.title = u.disabled ? "Let this user log in and use their keys again" : "Block this user's log-in and all their keys";
+      b.onclick = async () => {
+        if (!u.disabled && !confirm(`Disable ${u.email}? They are logged out and their keys stop working within a minute.`)) return;
+        const res = await fetch("/logs/api/users/" + u.id, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ disabled: !u.disabled }) });
+        if (!res.ok) alert("Could not update the user (" + res.status + ")");
+        load();
+      };
+      act.append(b);
+    }
+    tr.append(act);
+    return tr;
+  };
+  if (data.owner && data.owner.tokens_total) tb.append(row(data.owner, "Owner (master key)", "", true));
+  for (const u of list) tb.append(row(u, u.email + (u.disabled ? " (disabled)" : ""), u.name || "", false));
+  if (!list.length) { const tr = el("tr"); tr.append(el("td", { colspan: 11, class: "empty" }, q ? "No user matches." : "No one has signed up yet.")); tb.append(tr); }
+}
+
 let lastHours = [];
 async function load() {
   try {
     const [s, sum, hourly, recent] = await Promise.all([api("/logs/api/status"), api("/logs/api/summary"), api("/logs/api/hourly?offset=" + -new Date().getTimezoneOffset()), api("/logs/api/rows?limit=500")]);
     if (s.proxy) { $("where").textContent = s.proxy + " ·"; document.title = "dashboard · " + s.proxy; }
+    // Users exist only on the Cloudflare Worker; the Docker proxy answers 404 and the section stays hidden.
+    api("/logs/api/users").then(users).catch(() => {});
     tiles(sum.rows); lastHours = hourly.rows; chart(lastHours); providers(s); routing(s); summary(sum.rows); problems(recent.rows);
     $("sub").textContent = "updated " + new Date().toLocaleTimeString();
   } catch (e) {
@@ -282,6 +347,7 @@ async function load() {
   }
 }
 window.addEventListener("resize", () => chart(lastHours));
+$("user-q").addEventListener("input", () => usersData && users(usersData));
 load();
 setInterval(load, 15000);
 </script>
