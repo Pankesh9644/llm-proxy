@@ -3,7 +3,7 @@ import DASHBOARD_HTML from "../../pages/dashboard.html";
 import FRIENDLY_JS from "../../pages/friendly.js"; // imported as text (see wrangler.toml)
 import NAV_JS from "../../pages/nav.js";
 import APP_HTML from "./app.html"; // sign-up / log-in / API keys / usage page for users
-import { handleAccount, lookupKey, usageStatements, adminUsers, adminKeys, adminRevokeKey, setUserDisabled, setUserLimits, sameSite, sessionUser } from "./accounts.js";
+import { handleAccount, lookupKey, usageStatements, adminUsers, adminKeys, adminRevokeKey, setUserDisabled, setUserLimits, sameSite, sessionUser, keyGuessBlocked, recordKeyFailure, KEY_BLOCK_SECONDS } from "./accounts.js";
 import { checkLimits, tickStatements, defaultLimits, parseLimit, isAdminEmail, ownerEmail } from "./limits.js";
 import { loadPool, poolStatements, handlePoolApi, adminPool, adminSetPaused } from "./pool.js";
 
@@ -208,12 +208,24 @@ function log(status, group, model, ms, extra = "", usage, who, slot) {
 }
 
 // API caller: the master key (counted as the owner's account, key_id 0) or a user's personal key. null = refused.
+// { blocked: true } = this IP sent too many wrong keys lately; every key from it is refused until that passes.
 async function authenticate(request, env, ctx) {
   const given = (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "").trim();
   if (!given) return null;
-  if (env.MASTER_KEY && sameSecret(given, env.MASTER_KEY)) return { ...(await ownerAccount(env)), key_id: 0, owner: true };
-  return env.LOGS_DB ? lookupKey(env.LOGS_DB, given, ctx) : null;
+  const db = env.LOGS_DB;
+  const resolve = async () => {
+    if (env.MASTER_KEY && sameSecret(given, env.MASTER_KEY)) return { ...(await ownerAccount(env)), key_id: 0, owner: true };
+    return db ? lookupKey(db, given, ctx) : null;
+  };
+  const [blocked, who] = await Promise.all([db ? keyGuessBlocked(db, request) : false, resolve()]);
+  if (blocked) return { blocked: true }; // even a right key: otherwise guessing could go on
+  if (!who && db) recordKeyFailure(db, request, ctx);
+  return who;
 }
+
+const tooManyWrongKeys = () => json(429, { error: {
+  message: `Too many wrong API keys from your network. Wait ${KEY_BLOCK_SECONDS / 60} minutes, then try again with the right key.`,
+  type: "authentication_error", code: "too_many_wrong_keys" } }, { "Retry-After": String(KEY_BLOCK_SECONDS), "x-should-retry": "false", ...NO_STORE });
 
 // The owner's account id for master-key requests (cached 5 min). No owner account yet -> user 0, as before.
 let OWNER_CACHE = { email: null, id: 0, until: 0 };
@@ -684,10 +696,21 @@ function logsAuthorized(request, env) {
 // ---- Who is looking ---------------------------------------------------------------------------
 // admin = the master key (browser Basic login or Bearer) or a logged-in user whose email is in the
 // ADMIN_EMAILS secret (comma-separated). Everyone else sees public pages only.
-async function viewer(request, env) {
-  const user = env.LOGS_DB ? await sessionUser(request, env.LOGS_DB) : null;
-  const admin = logsAuthorized(request, env) || Boolean(user && isAdminEmail(env, user.email));
-  return { user, admin };
+// A wrong master key counts toward the IP's wrong-key limit; once over it, the master key isn't checked
+// at all (blocked: true) until the window passes. Logging in with an admin account still works.
+async function viewer(request, env, ctx) {
+  const db = env.LOGS_DB;
+  const hasKey = Boolean(request.headers.get("Authorization"));
+  const [user, blocked] = await Promise.all([
+    db ? sessionUser(request, db) : null,
+    hasKey && db ? keyGuessBlocked(db, request) : false,
+  ]);
+  let master = false;
+  if (hasKey && !blocked) {
+    master = logsAuthorized(request, env);
+    if (!master && db && ctx) recordKeyFailure(db, request, ctx);
+  }
+  return { user, admin: master || Boolean(user && isAdminEmail(env, user.email)), blocked };
 }
 
 const NO_STORE = { "Cache-Control": "no-store" };
@@ -707,16 +730,19 @@ function simplePage(title, html) {
 <body><nav id="nav" class="topnav" data-current="admin"></nav><main><h1>${title}</h1>${html}</main><script src="/logs/nav.js"></script><script>renderNav()</script></body></html>`;
 }
 
-// Pages. Returns null for paths that aren't pages.
-async function handlePage(request, env, url, path) {
+// Pages. Returns null for paths that aren't pages (API calls like GET /v1/models never reach viewer()).
+const PAGE_PATHS = new Set(["", "/", "/app", "/login", "/signup", "/dashboard", "/keys", "/providers", "/admin"]);
+async function handlePage(request, env, url, path, ctx) {
   if (path === "/logs") return page(LOGS_HTML); // public
-  const v = await viewer(request, env);
+  if (!PAGE_PATHS.has(path)) return null;
+  const v = await viewer(request, env, ctx);
   if (path === "" || path === "/") return redirect(v.user ? "/dashboard" : "/login");
   if (path === "/app") return redirect("/dashboard"); // old address
   if (path === "/login" || path === "/signup") return v.user ? redirect(nextPath(url)) : page(APP_HTML);
   if (path === "/dashboard" || path === "/keys" || path === "/providers") return v.user ? page(APP_HTML) : redirect(`/login?next=${path}`);
   if (path === "/admin") {
     if (v.admin) return page(DASHBOARD_HTML);
+    if (v.blocked) return page(simplePage("Too many wrong keys", `<p>Too many wrong master keys were tried from your network. Wait ${KEY_BLOCK_SECONDS / 60} minutes and try again, or <a href="/login?next=/admin">log in</a> with an admin account.</p>`), 429, { "Retry-After": String(KEY_BLOCK_SECONDS) });
     if (v.user) return page(simplePage("Admins only", `<p>You're logged in as ${v.user.email.replace(/[<>&"]/g, "")}, which isn't an admin account.</p><p><a href="/dashboard">Back to your dashboard</a></p>`), 403);
     // Not logged in: the browser asks for the master key (any username); cancelling shows this page.
     return page(simplePage("Admin sign-in", `<p>Enter any username and the proxy's master key as the password, or <a href="/login?next=/admin">log in</a> with an admin account.</p><p><a href="/admin">Try again</a></p>`), 401,
@@ -731,7 +757,7 @@ const scrub = (text) => String(text || "")
   .replace(/\bsk-[\w-]{6,}/g, "sk-…")
   .replace(/\borg_[a-z0-9]+/gi, "org_…");
 
-async function handleLogsApi(request, env, url, path) {
+async function handleLogsApi(request, env, url, path, ctx) {
   if (path === "/logs/friendly.js") return script(FRIENDLY_JS);
   if (path === "/logs/nav.js") return script(NAV_JS);
   if (path === "/logs/api/status") {
@@ -739,7 +765,8 @@ async function handleLogsApi(request, env, url, path) {
     return new Response(res.body, { status: res.status, headers: { "Content-Type": "application/json", ...NO_STORE } });
   }
   if (!env.LOGS_DB) return json(503, { error: { message: "LOGS_DB is not bound" } });
-  const v = await viewer(request, env);
+  const v = await viewer(request, env, ctx);
+  if (v.blocked && !v.user) return tooManyWrongKeys();
 
   if (path === "/logs/api/rows") {
     // Public. Everyone sees the requester's display name (never the email); admins also see the email;
@@ -834,19 +861,20 @@ export default {
     if (path === "/health") return json(200, { status: "ok" });
     const url = new URL(request.url);
     if (request.method === "GET") {
-      const res = await handlePage(request, env, url, path);
+      const res = await handlePage(request, env, url, path, ctx);
       if (res) return res;
     }
-    if (path.startsWith("/logs/")) return handleLogsApi(request, env, url, path);
+    if (path.startsWith("/logs/")) return handleLogsApi(request, env, url, path, ctx);
     if (path === "/api/session") {
       // Who is logged in, for the navigation bar.
-      const v = await viewer(request, env);
+      const v = await viewer(request, env, ctx);
       return json(200, { logged_in: Boolean(v.user), email: v.user?.email ?? null, name: v.user?.name ?? null, admin: v.admin }, NO_STORE);
     }
     if (path === "/api/provider-keys" || path.startsWith("/api/provider-keys/")) return handlePoolApi(request, env, path);
     if (path.startsWith("/auth/") || path.startsWith("/api/")) return handleAccount(request, env, path);
 
     const who = await authenticate(request, env, ctx);
+    if (who?.blocked) return tooManyWrongKeys();
     if (!who) return openaiError(401, "Invalid or missing API key. Log in and create your own key at " + new URL(request.url).origin + "/keys", "authentication_error");
 
     if (request.method === "GET" && path === "/status") return status(env);
