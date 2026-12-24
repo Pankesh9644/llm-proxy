@@ -219,7 +219,7 @@ async function authenticate(request, env, ctx) {
   };
   const [blocked, who] = await Promise.all([db ? keyGuessBlocked(db, request) : false, resolve()]);
   if (blocked) return { blocked: true }; // even a right key: otherwise guessing could go on
-  if (!who && db) recordKeyFailure(db, request, ctx);
+  if (!who && db) recordKeyFailure(db, request, ctx, given);
   return who;
 }
 
@@ -681,15 +681,16 @@ function sameSecret(given, expected) {
   return diff === 0;
 }
 
-function logsAuthorized(request, env) {
+// The key a request presents for the admin pages: Bearer, or the password of a browser Basic login.
+function presentedKey(request) {
   const header = request.headers.get("Authorization") || "";
-  if (/^Bearer\s+/i.test(header)) return sameSecret(header.replace(/^Bearer\s+/i, ""), env.MASTER_KEY);
-  if (!/^Basic\s+/i.test(header)) return false;
+  if (/^Bearer\s+/i.test(header)) return header.replace(/^Bearer\s+/i, "");
+  if (!/^Basic\s+/i.test(header)) return header;
   try {
     const decoded = atob(header.replace(/^Basic\s+/i, ""));
-    return sameSecret(decoded.slice(decoded.indexOf(":") + 1), env.MASTER_KEY);
+    return decoded.slice(decoded.indexOf(":") + 1);
   } catch {
-    return false;
+    return header;
   }
 }
 
@@ -707,8 +708,9 @@ async function viewer(request, env, ctx) {
   ]);
   let master = false;
   if (hasKey && !blocked) {
-    master = logsAuthorized(request, env);
-    if (!master && db && ctx) recordKeyFailure(db, request, ctx);
+    const given = presentedKey(request);
+    master = sameSecret(given, env.MASTER_KEY);
+    if (!master && db && ctx) recordKeyFailure(db, request, ctx, given);
   }
   return { user, admin: master || Boolean(user && isAdminEmail(env, user.email)), blocked };
 }

@@ -7,8 +7,9 @@ import { limitsFor, parseKeyLimit } from "./limits.js";
 // - Session cookie and API keys are random 256-bit values; only their SHA-256 is stored.
 // - State-changing browser calls must be JSON and come from this site's own origin (CSRF guard).
 // - Sign-ups and failed log-ins are counted per IP; too many in 15 minutes -> 429.
-// - Wrong API keys / master keys are counted per IP too; too many in 15 minutes -> every key from that IP
-//   is refused (429) until the window passes, so the master key can't be guessed by trying.
+// - Different wrong API keys / master keys are counted per IP too; too many in 15 minutes -> every key from
+//   that IP is refused (429) until the window passes, so the master key can't be guessed by trying. The same
+//   wrong key sent again (an old saved password, a client not updated yet) counts once, so it can't block the IP.
 
 const PBKDF2_ITERATIONS = 100_000; // Cloudflare's maximum for PBKDF2
 const SESSION_DAYS = 30;
@@ -16,7 +17,7 @@ const COOKIE = "llm_sid";
 export const KEY_PREFIX = "sk-llm-";
 const AUTH_WINDOW_MS = 15 * 60 * 1000;
 const AUTH_MAX_ATTEMPTS = 20;
-const KEY_FAIL_MAX = 20; // wrong keys per IP per 15 minutes before key checks from that IP are refused
+const KEY_FAIL_MAX = 20; // different wrong keys per IP per 15 minutes before key checks from that IP are refused
 const KEY_CACHE_MS = 60_000; // a revoked key can keep working for up to this long on a warm instance
 
 const enc = new TextEncoder();
@@ -87,13 +88,26 @@ async function recordAttempt(db, ip) {
   await db.batch(stmts);
 }
 
-// Wrong API keys (personal or master) are counted per IP under "key:<ip>" in the same table as log-ins.
+// Wrong API keys (personal or master) are stored per IP as "key:<ip>:<first 12 hex of the key's SHA-256>" in
+// the same table as log-ins; the IP is blocked after KEY_FAIL_MAX *different* wrong keys in the window.
 export const KEY_BLOCK_SECONDS = AUTH_WINDOW_MS / 1000;
+const RECENT_FAILURES = new Map(); // "key:<ip>:<hash>" -> when this instance last wrote it (skips repeat writes)
 export async function keyGuessBlocked(db, request) {
-  return tooManyAttempts(db, `key:${clientIp(request)}`, KEY_FAIL_MAX).catch(() => false);
+  const prefix = `key:${clientIp(request)}:`;
+  const next = prefix.slice(0, -1) + ";"; // ';' sorts right after ':', so [prefix, next) = this IP's rows
+  const row = await db.prepare("SELECT COUNT(DISTINCT ip) AS n FROM auth_attempts WHERE ip >= ? AND ip < ? AND ts > ?")
+    .bind(prefix, next, Date.now() - AUTH_WINDOW_MS).first().catch(() => null);
+  return (row?.n || 0) >= KEY_FAIL_MAX;
 }
-export function recordKeyFailure(db, request, ctx) {
-  ctx.waitUntil(recordAttempt(db, `key:${clientIp(request)}`).catch(() => {}));
+export function recordKeyFailure(db, request, ctx, given) {
+  ctx.waitUntil((async () => {
+    const id = `key:${clientIp(request)}:${(await sha256(String(given))).slice(0, 12)}`;
+    const now = Date.now();
+    if (now - (RECENT_FAILURES.get(id) || 0) < 60_000) return; // same wrong key again: already counted
+    RECENT_FAILURES.set(id, now);
+    if (RECENT_FAILURES.size > 5000) RECENT_FAILURES.delete(RECENT_FAILURES.keys().next().value);
+    await recordAttempt(db, id);
+  })().catch(() => {}));
 }
 
 async function startSession(db, userId) {
