@@ -1,0 +1,23 @@
+name = "llm-proxy"
+main = "src/index.js"
+compatibility_date = "2025-09-01"
+
+[observability]
+enabled = true   # keeps Worker logs in the Cloudflare dashboard as well as `wrangler tail`
+
+# Shared "which provider is out of credits" record, so every Cloudflare instance skips it.
+[[kv_namespaces]]
+binding = "LLM_STATE"
+id = "127a38357a9b43a2a8e9ef6190ffc8ff"
+
+# Request log shown at /logs (one row per log line, kept 3 days).
+[[d1_databases]]
+binding = "LOGS_DB"
+database_name = "llm-logs"
+database_id = "39a896c3-488f-48f5-a62e-df9e6e0ec961"
+
+# The /logs page HTML (../logs-page.html, shared with the Docker proxy) is imported as text.
+[[rules]]
+type = "Text"
+globs = ["**/*.html"]
+fallthrough = false

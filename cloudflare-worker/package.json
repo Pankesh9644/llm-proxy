@@ -1,0 +1,12 @@
+{
+  "name": "llm-proxy-worker",
+  "private": true,
+  "scripts": {
+    "dev": "wrangler dev --port 8787",
+    "deploy": "wrangler deploy",
+    "logs": "wrangler tail --format pretty"
+  },
+  "devDependencies": {
+    "wrangler": "^4"
+  }
+}

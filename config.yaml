@@ -1,0 +1,62 @@
+# LiteLLM proxy: one OpenAI-compatible URL, fallback chain Gemini -> Groq -> OpenRouter -> Ollama Cloud.
+# Model IDs checked against each provider's model list on 2026-12-24; free models change often.
+# Several entries with the same model_name form a pool: LiteLLM spreads requests over them
+# and skips one that is rate-limited (cooldown) before falling back to the next provider.
+model_list:
+  # Defaults are the fastest light models (benchmarked 2026-12-24: ~1s Gemini, ~0.3s Groq, ~1s OpenRouter).
+  - model_name: gemini
+    litellm_params:
+      model: gemini/gemini-3.5-flash-lite
+      api_key: os.environ/GEMINI_API_KEY
+
+  - model_name: groq-chat
+    litellm_params:
+      model: groq/qwen/qwen3.8-27b       # fastest on Groq, no reasoning tokens
+      api_key: os.environ/GROQ_API_KEY
+
+  # OpenRouter: light free model (gemma-4-26b-a4b removed 2026-12-24: constantly upstream-429).
+  - model_name: openrouter-chat
+    litellm_params:
+      model: openrouter/liquid/lfm-3-1.7b:free
+      api_key: os.environ/OPENROUTER_API_KEY
+
+  # Ollama Cloud (free plan, GPU-time quota): smallest cloud model with tool support.
+  - model_name: ollama
+    litellm_params:
+      model: openai/gpt-oss:20b          # Ollama Cloud's OpenAI-compatible API
+      api_base: https://ollama.com/v1
+      api_key: os.environ/OLLAMA_API_KEY
+      reasoning_effort: low
+
+  # "auto-chat" = smart routing by request size (smart_router.py rewrites it before routing).
+  # This entry only makes "auto" a valid model name; it is Gemini if the router is not loaded.
+  - model_name: auto-chat
+    litellm_params:
+      model: gemini/gemini-3.5-flash-lite
+      api_key: os.environ/GEMINI_API_KEY
+
+  # Embeddings (model "embed"): Gemini's free embedding model. Never falls back to another
+  # provider: vectors from different models can't be mixed in one index.
+  - model_name: embed
+    litellm_params:
+      model: openai/gemini-embedding-2
+      api_base: https://generativelanguage.googleapis.com/v1beta/openai
+      api_key: os.environ/GEMINI_API_KEY
+      allowed_openai_params: ["dimensions"]   # LiteLLM would otherwise drop it for this model
+    model_info:
+      mode: embedding
+
+litellm_settings:
+  drop_params: true        # silently drop params a provider doesn't support
+  callbacks: [smart_router.proxy_handler_instance, request_logger.proxy_handler_instance]   # routing, credit-limit handling + one log line per attempt (./logs.sh)
+
+router_settings:
+  num_retries: 0           # don't retry a provider that just said 'limit reached'; go to the next one
+  allowed_fails: 1         # one failure puts an entry in cooldown
+  cooldown_time: 60        # seconds a rate-limited entry is skipped
+  # The provider picked as the model is tried first, then the rest in the default order.
+  fallbacks:
+    - gemini: [groq-chat, openrouter-chat, ollama]
+    - groq-chat: [gemini, openrouter-chat, ollama]
+    - openrouter-chat: [gemini, groq-chat, ollama]
+    - ollama: [gemini, groq-chat, openrouter-chat]

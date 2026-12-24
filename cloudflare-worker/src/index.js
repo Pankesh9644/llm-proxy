@@ -1,0 +1,597 @@
+import LOGS_HTML from "../../logs-page.html"; // shared with the local Docker proxy
+
+// OpenAI-compatible LLM proxy on Cloudflare Workers (free plan).
+// One URL for Hermes; each request tries Gemini -> Groq -> OpenRouter -> Ollama Cloud and returns the first
+// provider that answers. Keys are Worker secrets (wrangler secret put), never in this file.
+// One log line per attempt: watch live with `npx wrangler tail`.
+
+const PROVIDERS = {
+  gemini: {
+    url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+    key: "GEMINI_API_KEY",
+    model: "gemini-3.5-flash-lite",
+  },
+  groq: {
+    url: "https://api.groq.com/openai/v1/chat/completions",
+    key: "GROQ_API_KEY",
+    model: "qwen/qwen3.8-27b",
+  },
+  openrouter: {
+    url: "https://openrouter.ai/api/v1/chat/completions",
+    key: "OPENROUTER_API_KEY",
+    model: "liquid/lfm-3-1.7b:free",
+  },
+  ollama: {
+    url: "https://ollama.com/v1/chat/completions",
+    key: "OLLAMA_API_KEY",
+    model: "gpt-oss:20b",
+    extra: { reasoning_effort: "low" },
+  },
+};
+
+// Largest request (input + requested output tokens) each provider's model accepts.
+// Groq: its free tier allows 8,000 tokens per minute, so one request can't be bigger than that.
+const CONTEXT_TOKENS = { gemini: 1_000_000, groq: 8_000, openrouter: 262_144, ollama: 131_072 };
+
+// ---- Request cleaning ---------------------------------------------------------------------
+// Only fields each provider accepts are forwarded (an unknown field is a 400 on Gemini, e.g.
+// Hermes' "thinking"). "thinking" is translated to reasoning_effort where the model supports it.
+const OPENAI_FIELDS = [
+  "model", "messages", "tools", "tool_choice", "parallel_tool_calls", "temperature", "top_p", "stop", "n", "user",
+  "stream", "stream_options", "max_tokens", "max_completion_tokens", "response_format", "seed", "presence_penalty",
+  "frequency_penalty", "logit_bias", "logprobs", "top_logprobs", "reasoning_effort",
+];
+const PROVIDER_FIELDS = {
+  // Checked against Gemini's OpenAI-compatible API on 2026-12-24.
+  gemini: OPENAI_FIELDS.filter((f) => !["seed", "presence_penalty", "frequency_penalty", "logit_bias", "logprobs", "top_logprobs"].includes(f)),
+  groq: OPENAI_FIELDS.filter((f) => f !== "reasoning_effort"), // qwen on Groq only takes "none"/"default"
+  openrouter: OPENAI_FIELDS,
+  ollama: OPENAI_FIELDS,
+};
+
+// Gemini 3 attaches a thought signature to each tool call and needs it back on the next turn;
+// LangChain (Hermes) drops it. Signatures seen here are re-attached by tool-call id; an unknown one
+// gets Google's documented placeholder that skips the check.
+const THOUGHT_SIGNATURES = new Map(); // tool_call id -> signature (this instance only)
+const SIGNATURE_PLACEHOLDER = "skip_thought_signature_validator";
+
+function rememberSignatures(message) {
+  for (const call of message?.tool_calls || []) {
+    const sig = call?.extra_content?.google?.thought_signature;
+    if (call?.id && sig) THOUGHT_SIGNATURES.set(call.id, sig);
+  }
+  while (THOUGHT_SIGNATURES.size > 5000) THOUGHT_SIGNATURES.delete(THOUGHT_SIGNATURES.keys().next().value);
+}
+
+function effortFromThinking(thinking) {
+  if (!thinking || typeof thinking !== "object" || thinking.type === "disabled") return null;
+  const budget = Number(thinking.budget_tokens || 0);
+  return budget && budget <= 2048 ? "low" : budget && budget <= 8192 ? "medium" : budget ? "high" : "medium";
+}
+
+function requestFor(name, body, model, extra) {
+  const allowed = PROVIDER_FIELDS[name] || OPENAI_FIELDS;
+  const out = { ...(extra || {}) };
+  for (const f of allowed) if (body[f] !== undefined) out[f] = body[f];
+  const effort = body.reasoning_effort ?? effortFromThinking(body.thinking);
+  if (effort && allowed.includes("reasoning_effort")) out.reasoning_effort = effort;
+  if (out.max_tokens != null && out.max_completion_tokens != null) delete out.max_completion_tokens;
+  out.model = model;
+  out.messages = (body.messages || []).map((m) => {
+    if (m?.role !== "assistant" || !Array.isArray(m.tool_calls)) return m;
+    const tool_calls = m.tool_calls.map((c) => {
+      if (name !== "gemini") {
+        const { extra_content, ...rest } = c; // other providers reject Gemini's extra field
+        return rest;
+      }
+      if (c?.extra_content?.google?.thought_signature) return c;
+      const signature = THOUGHT_SIGNATURES.get(c?.id) || SIGNATURE_PLACEHOLDER;
+      return { ...c, extra_content: { ...(c.extra_content || {}), google: { ...(c.extra_content?.google || {}), thought_signature: signature } } };
+    });
+    return { ...m, tool_calls };
+  });
+  return out;
+}
+
+// Embeddings (model "embed"): Gemini's free embedding model. Never falls back to another provider:
+// vectors from different models can't be mixed in one index. 1536 dims unless the client asks
+// (= OpenAI ada-002's size, fits pgvector indexes, max 2000).
+const EMBED = {
+  url: "https://generativelanguage.googleapis.com/v1beta/openai/embeddings",
+  key: "GEMINI_API_KEY",
+  model: "gemini-embedding-2",
+  dimensions: 1536,
+};
+
+// Default order. The provider picked as the model is tried first, then the rest in this order.
+const DEFAULT_ORDER = ["gemini", "groq", "openrouter", "ollama"];
+const CHAINS = Object.fromEntries(DEFAULT_ORDER.map((first) => [first, [first, ...DEFAULT_ORDER.filter((p) => p !== first)]]));
+
+// Model names clients pick -> provider id. Names ending in "-chat" are tagged as chat models by Hermes.
+// The names used before 2026-12-24 (auto, groq, openrouter) still work but are not listed.
+const MODEL_NAMES = { "auto-chat": "auto", gemini: "gemini", "groq-chat": "groq", "openrouter-chat": "openrouter", ollama: "ollama" };
+const OLD_NAMES = { auto: "auto", groq: "groq", openrouter: "openrouter" };
+
+// Smart routing for model "auto": the provider order depends on the request's input size.
+// Small -> fastest provider; large -> big context window, Groq skipped (free tier: 8,000 tokens/minute).
+const SMALL_MAX_TOKENS = 1_000;
+const MEDIUM_MAX_TOKENS = 6_000;
+const TIERS = {
+  small: ["groq", "gemini", "openrouter", "ollama"],
+  medium: ["gemini", "groq", "openrouter", "ollama"],
+  large: ["gemini", "ollama", "openrouter"],
+};
+
+// Rough input size: ~4 characters per token over the message text and tool definitions.
+function estimateInputTokens(body) {
+  const text = JSON.stringify(body.messages || []) + (body.tools ? JSON.stringify(body.tools) : "");
+  return Math.ceil(text.length / 4);
+}
+
+function autoChain(body) {
+  const tokens = estimateInputTokens(body);
+  const tier = tokens <= SMALL_MAX_TOKENS ? "small" : tokens <= MEDIUM_MAX_TOKENS ? "medium" : "large";
+  emit("ROUTE", `ROUTE auto-chat  tier=${tier}  input~${tokens} tokens  order=${TIERS[tier].join(" > ")}`, { provider: TIERS[tier][0] });
+  return TIERS[tier];
+}
+
+// Time allowed for a provider to start answering before moving on to the next one.
+const ATTEMPT_TIMEOUT_MS = 30_000;
+
+const json = (status, body, headers = {}) =>
+  new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...headers } });
+
+const openaiError = (status, message, type = "proxy_error") => json(status, { error: { message, type, code: String(status) } });
+
+// ---- Logging ------------------------------------------------------------------------------
+// Every line goes to the console (`npx wrangler tail`) and to D1 (LOGS_DB), shown at /logs.
+const LOG_BUFFER = []; // lines not yet written to D1 (shared by concurrent requests; each line written once)
+const LOG_RETENTION_MS = 3 * 24 * 3600 * 1000;
+
+function emit(level, message, fields = {}) {
+  console.log(`[llm-request] ${message}`);
+  LOG_BUFFER.push({ ts: Date.now(), level, message, ...fields });
+}
+
+async function flushLogs(env) {
+  if (!env.LOGS_DB || !LOG_BUFFER.length) return;
+  const rows = LOG_BUFFER.splice(0, LOG_BUFFER.length);
+  try {
+    const stmt = env.LOGS_DB.prepare(
+      "INSERT INTO logs (ts, level, provider, model, seconds, tokens_in, tokens_out, message) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    );
+    const batch = rows.map((r) =>
+      stmt.bind(r.ts, r.level, r.provider ?? null, r.model ?? null, r.seconds ?? null, r.tokens_in ?? null, r.tokens_out ?? null, r.message),
+    );
+    if (Math.random() < 0.02) batch.push(env.LOGS_DB.prepare("DELETE FROM logs WHERE ts < ?").bind(Date.now() - LOG_RETENTION_MS));
+    await env.LOGS_DB.batch(batch);
+  } catch (err) {
+    console.log(`[llm-request] could not save logs: ${err.message}`);
+  }
+}
+
+function log(status, group, model, ms, extra = "", usage) {
+  emit(status, `${status.padEnd(4)} group=${group.padEnd(10)} model=${model}  ${(ms / 1000).toFixed(2)}s${usageText(usage)}${extra}`, {
+    provider: group,
+    model,
+    seconds: Math.round(ms) / 1000,
+    tokens_in: usage?.prompt_tokens,
+    tokens_out: usage?.completion_tokens,
+  });
+}
+
+function authorized(request, env) {
+  const expected = env.MASTER_KEY;
+  if (!expected) return false; // refuse everything until a master key is set
+  const given = (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
+  if (given.length !== expected.length) return false;
+  let diff = 0;
+  for (let i = 0; i < given.length; i++) diff |= given.charCodeAt(i) ^ expected.charCodeAt(i);
+  return diff === 0;
+}
+
+// ---- Credit / limit tracking -------------------------------------------------------------
+// A provider that answers "no credits" (402) or "limit reached" (429) is left out of the order
+// until it should have quota again. Kept in memory and in KV (LLM_STATE) so every Cloudflare
+// instance knows; KV can take up to a minute to reach other locations.
+const SKIP_SECONDS = { no_credits: 30 * 60, daily_limit: 60 * 60, rate_limit: 60 };
+const REASON_TEXT = { no_credits: "no credits left", daily_limit: "daily limit reached", rate_limit: "rate limit reached" };
+const EXHAUSTED = new Map(); // provider -> { reason, until }
+const STATE_KEY = "exhausted";
+
+// Merge the shared record (KV, written by any instance) into this instance's memory.
+async function loadSharedState(env) {
+  if (!env.LLM_STATE) return;
+  try {
+    const shared = await env.LLM_STATE.get(STATE_KEY, "json");
+    for (const [name, e] of Object.entries(shared || {})) {
+      const mine = EXHAUSTED.get(name);
+      if (e.until > Date.now() && (!mine || mine.until < e.until)) EXHAUSTED.set(name, e);
+    }
+  } catch (err) {
+    console.log(`[llm-request] could not read shared state: ${err.message}`);
+  }
+}
+
+// Write this instance's record back so other instances skip the same providers.
+async function saveSharedState(env) {
+  if (!env.LLM_STATE) return;
+  const now = Date.now();
+  const live = Object.fromEntries([...EXHAUSTED].filter(([, e]) => e.until > now));
+  const ttl = Math.max(60, Math.ceil((Math.max(now, ...Object.values(live).map((e) => e.until)) - now) / 1000));
+  try {
+    await env.LLM_STATE.put(STATE_KEY, JSON.stringify(live), { expirationTtl: ttl });
+  } catch (err) {
+    console.log(`[llm-request] could not save shared state: ${err.message}`);
+  }
+}
+
+function classify(status, text) {
+  const t = text.toLowerCase();
+  if (status === 413 || /request too large|too large for model|context.length|maximum context/.test(t)) return null;
+  const limited = status === 429 || /rate.?limit|quota|resource_exhausted/.test(t);
+  if (status === 402 || (!limited && /credit|insufficient_quota|subscribe/.test(t))) return "no_credits";
+  if (limited) return /per[ _-]?day|daily|\brpd\b|\btpd\b/.test(t) ? "daily_limit" : "rate_limit";
+  return null; // other errors (bad key, too large, outage) are not credit problems
+}
+
+// Reset time the provider gave: Retry-After header, or "retry in 34.5s" / "try again in 7m12.5s" / retryDelay.
+function retryAfterSeconds(headers, text) {
+  const h = Number(headers.get("retry-after"));
+  if (h > 0) return h;
+  const m = text.match(/(?:retry|try again) in ((?:\d+h)?(?:\d+m(?!s))?(?:[\d.]+s)?)/i);
+  if (m && m[1]) {
+    let secs = 0;
+    for (const [, v, u] of m[1].matchAll(/([\d.]+)([hms])/g)) secs += Number(v) * { h: 3600, m: 60, s: 1 }[u];
+    if (secs > 0) return secs;
+  }
+  const d = text.match(/"retryDelay":\s*"([\d.]+)s"/);
+  return d ? Number(d[1]) : null;
+}
+
+const human = (secs) => (secs < 90 ? `${Math.max(0, Math.round(secs))}s` : secs < 5400 ? `${Math.round(secs / 60)} min` : `${(secs / 3600).toFixed(1)} h`);
+
+function markExhausted(name, reason, waitSecs) {
+  const until = Date.now() + (waitSecs || SKIP_SECONDS[reason]) * 1000;
+  const prev = EXHAUSTED.get(name);
+  if (!prev || prev.until < until) EXHAUSTED.set(name, { reason, until });
+  emit("OUT", `OUT   ${name}: ${REASON_TEXT[reason]}, skipping it for ${human((until - Date.now()) / 1000)}`, { provider: name });
+}
+
+function isAvailable(name) {
+  const e = EXHAUSTED.get(name);
+  if (e && e.until <= Date.now()) {
+    EXHAUSTED.delete(name);
+    emit("BACK", `BACK  ${name} may have quota again, trying it again`, { provider: name });
+    return true;
+  }
+  return !e;
+}
+
+// Remaining quota a provider reported in x-ratelimit-* headers (Groq sends them on every answer).
+// Kept in this instance's memory only (changes on every request; KV writes are limited).
+const QUOTA = new Map(); // provider -> { requests, requestsResetAt, tokens, tokensResetAt }
+
+function durationSeconds(text) {
+  if (text == null) return null;
+  if (/^[\d.]+$/.test(text)) return Number(text);
+  let total = 0, found = false;
+  for (const [, v, u] of String(text).matchAll(/([\d.]+)(ms|h|m|s)/g)) {
+    total += Number(v) * { ms: 0.001, h: 3600, m: 60, s: 1 }[u];
+    found = true;
+  }
+  return found ? total : null;
+}
+
+// Returns true when the provider has no requests left (and marks it exhausted).
+function recordQuota(name, headers) {
+  const now = Date.now();
+  const q = QUOTA.get(name) || {};
+  let seen = false;
+  for (const kind of ["requests", "tokens"]) {
+    const v = headers.get(`x-ratelimit-remaining-${kind}`);
+    if (v == null) continue;
+    seen = true;
+    q[kind] = Number(v);
+    q[`${kind}ResetAt`] = now + (durationSeconds(headers.get(`x-ratelimit-reset-${kind}`)) || 60) * 1000;
+  }
+  if (!seen) return false;
+  QUOTA.set(name, q);
+  if (q.requests === 0) {
+    markExhausted(name, "daily_limit", (q.requestsResetAt - now) / 1000);
+    return true;
+  }
+  return false;
+}
+
+function quotaBlocks(name, needed) {
+  const q = QUOTA.get(name);
+  if (q && q.tokens != null && Date.now() < q.tokensResetAt && needed > q.tokens) {
+    return `only ${q.tokens} tokens left this minute, request needs ~${needed}`;
+  }
+  return null;
+}
+
+// 429 sent when every provider in the order is out of credits or rate-limited.
+function creditLimitResponse(chain) {
+  const now = Date.now();
+  const parts = chain.map((p) => {
+    const e = EXHAUSTED.get(p);
+    return e ? `${p}: ${REASON_TEXT[e.reason]} (try again in ${human((e.until - now) / 1000)})` : `${p}: unavailable`;
+  });
+  const soonest = Math.min(...chain.map((p) => EXHAUSTED.get(p)?.until ?? now + 60_000));
+  const wait = Math.max(1, Math.round((soonest - now) / 1000));
+  const message = `Credit limit reached on all providers. ${parts.join("; ")}. Try again in ${human(wait)}, or add credits / another provider key.`;
+  emit("LIMIT", `LIMIT all providers out of credits: ${parts.join("; ")}`);
+  return json(429, { error: { message, type: "credit_limit_exceeded", code: "credit_limit" } }, { "Retry-After": String(wait), "x-should-retry": "false" });
+}
+
+const usageText = (u) => (u ? `  tokens=${u.prompt_tokens}+${u.completion_tokens}=${u.total_tokens}` : "");
+
+// Passes a streamed answer through untouched and logs its token usage (if the provider sent one) at the end.
+function loggedStream(body, onDone) {
+  const decoder = new TextDecoder();
+  let tail = "";
+  return body.pipeThrough(
+    new TransformStream({
+      transform(chunk, controller) {
+        controller.enqueue(chunk);
+        tail = (tail + decoder.decode(chunk, { stream: true })).slice(-4096);
+      },
+      flush() {
+        let usage;
+        for (const line of tail.split("\n").reverse()) {
+          if (!line.startsWith("data:") || !line.includes('"usage"')) continue;
+          try {
+            usage = JSON.parse(line.slice(5)).usage || undefined;
+            if (usage) break;
+          } catch {}
+        }
+        onDone(usage);
+      },
+    }),
+  );
+}
+
+async function chatCompletions(request, env, ctx) {
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return openaiError(400, "Request body must be JSON", "invalid_request_error");
+  }
+  const requested = String(body.model || "gemini");
+  const group = MODEL_NAMES[requested] || OLD_NAMES[requested];
+  const chain = group === "auto" ? autoChain(body) : CHAINS[group];
+  if (!chain) return openaiError(404, `Unknown model '${requested}'. Use one of: ${Object.keys(MODEL_NAMES).join(", ")}`, "invalid_request_error");
+
+  await loadSharedState(env);
+  let changed = false;
+  const save = () => changed && ctx.waitUntil(saveSharedState(env));
+  const needed = estimateInputTokens(body) + Number(body.max_tokens || body.max_completion_tokens || 0);
+  const usable = [], skipped = [], tooLarge = [];
+  for (const p of chain) {
+    let why = null;
+    if (!isAvailable(p)) why = REASON_TEXT[EXHAUSTED.get(p).reason];
+    else if (needed > (CONTEXT_TOKENS[p] ?? Infinity)) {
+      tooLarge.push(p);
+      why = `request ~${needed} tokens > its ${CONTEXT_TOKENS[p]} limit`;
+    } else why = quotaBlocks(p, needed);
+    if (why) skipped.push(`${p} (${why})`);
+    else usable.push(p);
+  }
+  if (skipped.length) emit("SKIP", `SKIP  ${skipped.join(", ")}`);
+  if (!usable.length) {
+    if (tooLarge.length === chain.length) {
+      return json(413, { error: { message: `Request too large for every provider (~${needed} tokens). Shorten the prompt or chat history.`, type: "request_too_large", code: "context_length_exceeded" } }, { "x-should-retry": "false" });
+    }
+    return creditLimitResponse(chain.filter((p) => !tooLarge.includes(p)));
+  }
+
+  let last = { status: 502, message: "No provider available" };
+  for (let i = 0; i < usable.length; i++) {
+    const name = usable[i];
+    const p = PROVIDERS[name];
+    const label = `${name}/${p.model}`;
+    const started = Date.now();
+    if (!env[p.key]) {
+      log("SKIP", name, label, 0, `  error=${p.key} is not set`);
+      continue;
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), ATTEMPT_TIMEOUT_MS);
+    let upstream;
+    try {
+      upstream = await fetch(env[`${name.toUpperCase()}_URL`] || p.url, { // *_URL: optional override, for testing
+        method: "POST",
+        headers: { Authorization: `Bearer ${env[p.key]}`, "Content-Type": "application/json" },
+        body: JSON.stringify(requestFor(name, body, p.model, p.extra)),
+        signal: controller.signal,
+      });
+    } catch (e) {
+      clearTimeout(timer);
+      last = { status: 504, message: `${name}: ${e.name === "AbortError" ? "timed out" : e.message}` };
+      log("FAIL", name, label, Date.now() - started, `  error=${last.message}`);
+      continue;
+    }
+    clearTimeout(timer);
+    if (recordQuota(name, upstream.headers)) changed = true;
+
+    if (!upstream.ok) {
+      const full = (await upstream.text()).replace(/\s+/g, " ");
+      const text = full.slice(0, 300);
+      last = { status: upstream.status, message: `${name} returned ${upstream.status}: ${text}` };
+      log("FAIL", name, label, Date.now() - started, `  status=${upstream.status}  error=${text.slice(0, 160)}`);
+      const reason = classify(upstream.status, full);
+      if (reason) {
+        markExhausted(name, reason, retryAfterSeconds(upstream.headers, full));
+        changed = true;
+      }
+      continue; // any error (rate limit, no credits, bad key, too large, outage) -> next provider
+    }
+
+    const headers = {
+      "x-llm-provider": name,
+      "x-llm-model": p.model,
+      "x-llm-attempted-fallbacks": String(i),
+    };
+    save();
+    if (body.stream) {
+      const stream = loggedStream(upstream.body, (usage) => {
+        log("OK", name, label, Date.now() - started, "  stream", usage);
+        ctx.waitUntil(flushLogs(env));
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", ...headers },
+      });
+    }
+    const data = await upstream.json();
+    if (name === "gemini") rememberSignatures(data?.choices?.[0]?.message);
+    log("OK", name, label, Date.now() - started, "", data.usage);
+    return json(200, data, headers);
+  }
+  save();
+  const fitting = chain.filter((p) => !tooLarge.includes(p));
+  if (fitting.every((p) => !isAvailable(p))) return creditLimitResponse(fitting);
+  return openaiError(last.status >= 400 ? last.status : 502, `All providers failed. Last error: ${last.message}`);
+}
+
+async function embeddings(request, env) {
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return openaiError(400, "Request body must be JSON", "invalid_request_error");
+  }
+  if (body.model !== "embed") return openaiError(404, `Unknown embedding model '${body.model}'. Use: embed`, "invalid_request_error");
+  if (!env[EMBED.key]) return openaiError(503, `${EMBED.key} is not set`);
+  const started = Date.now();
+  const label = `gemini/${EMBED.model}`;
+  const upstream = await fetch(env.EMBED_URL || EMBED.url, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${env[EMBED.key]}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ dimensions: EMBED.dimensions, ...body, model: EMBED.model }),
+  });
+  const text = await upstream.text();
+  if (!upstream.ok) {
+    const reason = classify(upstream.status, text);
+    log("FAIL", "embed", label, Date.now() - started, `  status=${upstream.status}  error=${text.replace(/\s+/g, " ").slice(0, 160)}`);
+    const message = reason ? `Embedding credit limit reached on gemini: ${REASON_TEXT[reason]}. Embeddings never switch provider (vectors from different models can't be mixed).` : `Embedding failed: gemini returned ${upstream.status}: ${text.slice(0, 300)}`;
+    return json(reason ? 429 : upstream.status, { error: { message, type: reason ? "credit_limit_exceeded" : "proxy_error", code: String(upstream.status) } }, reason ? { "x-should-retry": "false" } : {});
+  }
+  const data = JSON.parse(text);
+  const n = Array.isArray(data.data) ? data.data.length : 0;
+  const first = data.data?.[0]?.embedding;
+  // base64 vectors (OpenAI SDK default) are 4-byte floats: dims = decoded bytes / 4
+  const dims = typeof first === "string" ? Math.floor((first.replace(/=+$/, "").length * 3) / 4 / 4) : first?.length ?? "?";
+  log("OK", "embed", label, Date.now() - started, `  vectors=${n}  dims=${dims}`);
+  return new Response(text, { status: 200, headers: { "Content-Type": "application/json", "x-llm-provider": "gemini", "x-llm-model": EMBED.model } });
+}
+
+// Provider availability, reset times and reported quota (as known to this instance + shared KV).
+async function status(env) {
+  await loadSharedState(env);
+  const now = Date.now();
+  const providers = {};
+  for (const [name, p] of Object.entries(PROVIDERS)) {
+    const e = EXHAUSTED.get(name);
+    const q = QUOTA.get(name) || {};
+    providers[name] = {
+      model: p.model,
+      key_set: Boolean(env[p.key]),
+      available: !(e && e.until > now),
+      ...(e && e.until > now && { reason: REASON_TEXT[e.reason], back_in: human((e.until - now) / 1000) }),
+      ...(q.requests != null && now < q.requestsResetAt && { requests_left: q.requests }),
+      ...(q.tokens != null && now < q.tokensResetAt && { tokens_left_this_minute: q.tokens }),
+    };
+  }
+  return json(200, { proxy: "Cloudflare Worker", providers, default_order: DEFAULT_ORDER, auto_tiers: TIERS, embeddings: { model: EMBED.model, dimensions: EMBED.dimensions } });
+}
+
+// ---- /logs page (browser login: any username, password = MASTER_KEY) -------------------------
+function sameSecret(given, expected) {
+  if (!expected || given.length !== expected.length) return false;
+  let diff = 0;
+  for (let i = 0; i < given.length; i++) diff |= given.charCodeAt(i) ^ expected.charCodeAt(i);
+  return diff === 0;
+}
+
+function logsAuthorized(request, env) {
+  const header = request.headers.get("Authorization") || "";
+  if (/^Bearer\s+/i.test(header)) return sameSecret(header.replace(/^Bearer\s+/i, ""), env.MASTER_KEY);
+  if (!/^Basic\s+/i.test(header)) return false;
+  try {
+    const decoded = atob(header.replace(/^Basic\s+/i, ""));
+    return sameSecret(decoded.slice(decoded.indexOf(":") + 1), env.MASTER_KEY);
+  } catch {
+    return false;
+  }
+}
+
+async function handleLogs(request, env, url) {
+  if (!logsAuthorized(request, env)) {
+    return new Response("Log in with any username and your proxy master key as the password.", {
+      status: 401,
+      headers: { "WWW-Authenticate": 'Basic realm="llm-proxy logs", charset="UTF-8"', "Content-Type": "text/plain" },
+    });
+  }
+  const path = url.pathname.replace(/\/+$/, "");
+  const noStore = { "Cache-Control": "no-store" };
+  if (path === "/logs") {
+    return new Response(LOGS_HTML, { headers: { "Content-Type": "text/html; charset=utf-8", ...noStore } });
+  }
+  if (!env.LOGS_DB) return json(503, { error: { message: "LOGS_DB is not bound" } });
+  if (path === "/logs/api/rows") {
+    const after = Number(url.searchParams.get("after") || 0);
+    const limit = Math.min(500, Number(url.searchParams.get("limit") || 300));
+    const { results } = await env.LOGS_DB.prepare(
+      "SELECT id, ts, level, provider, model, seconds, tokens_in, tokens_out, message FROM logs WHERE id > ? ORDER BY id DESC LIMIT ?",
+    ).bind(after, limit).all();
+    return json(200, { rows: results }, noStore);
+  }
+  if (path === "/logs/api/summary") {
+    const { results } = await env.LOGS_DB.prepare(
+      `SELECT provider,
+              SUM(level = 'OK') AS ok, SUM(level = 'FAIL') AS failed,
+              SUM(COALESCE(tokens_in, 0)) AS tokens_in, SUM(COALESCE(tokens_out, 0)) AS tokens_out,
+              AVG(CASE WHEN level = 'OK' THEN seconds END) AS avg_seconds
+         FROM logs WHERE ts > ? AND level IN ('OK', 'FAIL') AND provider IS NOT NULL
+        GROUP BY provider ORDER BY ok DESC`,
+    ).bind(Date.now() - 24 * 3600 * 1000).all();
+    return json(200, { rows: results }, noStore);
+  }
+  if (path === "/logs/api/status") {
+    const res = await status(env);
+    return new Response(res.body, { status: res.status, headers: { "Content-Type": "application/json", ...noStore } });
+  }
+  return openaiError(404, `No route for ${path}`, "invalid_request_error");
+}
+
+export default {
+  async fetch(request, env, ctx) {
+    const path = new URL(request.url).pathname.replace(/\/+$/, "");
+    if (path === "" || path === "/health") return json(200, { status: "ok" });
+    if (path === "/logs" || path.startsWith("/logs/")) return handleLogs(request, env, new URL(request.url));
+    if (!authorized(request, env)) return openaiError(401, "Invalid or missing API key", "authentication_error");
+
+    if (request.method === "GET" && path === "/status") return status(env);
+    if (request.method === "POST" && (path === "/v1/embeddings" || path === "/embeddings")) {
+      const res = await embeddings(request, env);
+      ctx.waitUntil(flushLogs(env));
+      return res;
+    }
+    if (request.method === "GET" && (path === "/v1/models" || path === "/models")) {
+      return json(200, {
+        object: "list",
+        data: [...Object.keys(MODEL_NAMES), "embed"].map((id) => ({ id, object: "model", owned_by: "llm-proxy" })),
+      });
+    }
+    if (request.method === "POST" && (path === "/v1/chat/completions" || path === "/chat/completions")) {
+      const res = await chatCompletions(request, env, ctx);
+      ctx.waitUntil(flushLogs(env));
+      return res;
+    }
+    return openaiError(404, `No route for ${request.method} ${path}`, "invalid_request_error");
+  },
+};
