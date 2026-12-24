@@ -96,6 +96,17 @@
   .choice { display: flex; gap: 8px; align-items: center; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; cursor: pointer; font-size: 13px; }
   .choice input { width: auto; margin: 0; }
   .choice:has(input:checked) { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+  .pcard .s a { color: var(--accent); cursor: pointer; }
+  .gtabs { display: flex; gap: 6px; flex-wrap: wrap; margin: 4px 0 12px; }
+  .gtab { display: flex; gap: 8px; align-items: center; padding: 6px 12px 6px 8px; border: 1px solid var(--line); border-radius: 999px; background: var(--panel); font-size: 13px; }
+  .gtab[aria-selected=true] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; font-weight: 600; }
+  .guide { border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; }
+  .guide ol { margin: 0; padding-left: 22px; display: grid; gap: 8px; }
+  .guide li { padding-left: 4px; }
+  .guide li::marker { color: var(--accent); font-weight: 700; }
+  .guide code { background: var(--bg); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; }
+  .guide .gfoot { display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+  .guide .gfoot .hint { margin: 0; }
   .ok-msg { color: var(--ok); background: var(--ok-bg); border-radius: 7px; padding: 8px 10px; font-size: 13px; margin-top: 10px; }
   .st { font: 600 11px var(--mono); padding: 1px 7px; border-radius: 999px; white-space: nowrap; }
   .st-active { color: var(--ok); background: var(--ok-bg); } .st-invalid { color: var(--fail); background: var(--fail-bg); } .st-paused { color: var(--warn); background: var(--warn-bg); }
@@ -222,7 +233,13 @@
     <p class="hint">Keys everyone has added. Each request rotates over the keys of a provider; when one is out of quota, the next key takes over before moving to another provider.</p>
     <div class="pool" id="pool"></div>
   </section>
-  <section>
+  <section id="guide-section">
+    <h2 data-icon="book">How to get a free key</h2>
+    <p class="hint">All four have a free tier. Getting a key takes a couple of minutes.</p>
+    <div class="gtabs" role="tablist" id="guide-tabs"></div>
+    <div class="guide" id="guide" role="tabpanel"></div>
+  </section>
+  <section id="add-section">
     <h2 data-icon="plus">Add a provider key</h2>
     <p class="note"><strong>Your key will be used for everyone's requests</strong>, not just yours. Use a free-tier key: on a paid account, other people's requests would cost you money. You can pause or remove it any time.</p>
     <form id="pk-form">
@@ -249,7 +266,7 @@
 const $ = (id) => document.getElementById(id);
 const SVG = "http://www.w3.org/2000/svg";
 const NAMES = { gemini: "Gemini", groq: "Groq", openrouter: "OpenRouter", ollama: "Ollama Cloud", embed: "Embeddings" };
-const WHERE = { gemini: "aistudio.google.com/apikey", groq: "console.groq.com/keys", openrouter: "openrouter.ai/keys", ollama: "ollama.com/settings/keys" };
+const WHERE = { gemini: "aistudio.google.com/apikey", groq: "console.groq.com/keys", openrouter: "openrouter.ai/settings/keys", ollama: "ollama.com/settings/keys" };
 const fmtNum = (n) => Number(n || 0).toLocaleString();
 const fmtDate = (ts) => (ts ? new Date(ts).toLocaleString(undefined, { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "never");
 function el(tag, attrs = {}, text) {
@@ -516,6 +533,77 @@ $("name-form").onsubmit = async (e) => {
 };
 
 // ---- provider keys (/providers) ----
+// Step-by-step help for getting a free key from each provider. Strings with {a|text|url} become links.
+const GUIDES = {
+  gemini: {
+    url: "https://aistudio.google.com/apikey",
+    steps: [
+      "Open {a|Google AI Studio → API keys|https://aistudio.google.com/apikey} and sign in with a Google account.",
+      "Accept the terms if it asks (first visit only).",
+      "Click <b>Create API key</b>. If it asks for a Google Cloud project, pick one or let it create a new one.",
+      "Copy the key. Gemini keys start with <code>AIza</code>.",
+      "Paste it below with <b>Gemini</b> selected and click <b>Check and add</b>.",
+    ],
+    note: "Free tier: no card needed. Don't turn on billing for that project, so it stays free.",
+  },
+  groq: {
+    url: "https://console.groq.com/keys",
+    steps: [
+      "Open the {a|Groq console|https://console.groq.com/keys} and sign up or log in (Google, GitHub or email).",
+      "Go to <b>API Keys</b> in the menu.",
+      "Click <b>Create API Key</b>, give it a name (e.g. <i>llm-proxy</i>) and confirm.",
+      "Copy the key straight away: Groq shows it only once. Groq keys start with <code>gsk_</code>.",
+      "Paste it below with <b>Groq</b> selected and click <b>Check and add</b>.",
+    ],
+    note: "Free tier: no card needed. Limits are per Groq account, not per key: a second key from the same account adds no capacity, but a key from another account does.",
+  },
+  openrouter: {
+    url: "https://openrouter.ai/settings/keys",
+    steps: [
+      "Open {a|OpenRouter|https://openrouter.ai} and sign in (Google, GitHub or email).",
+      "Open your profile menu → <b>Keys</b> ({a|openrouter.ai/settings/keys|https://openrouter.ai/settings/keys}).",
+      "Click <b>Create Key</b>, give it a name. You can set a credit limit of <b>0</b> to be sure it can never spend money.",
+      "Copy the key: it's shown only once. OpenRouter keys start with <code>sk-or-</code>.",
+      "Paste it below with <b>OpenRouter</b> selected and click <b>Check and add</b>.",
+    ],
+    note: "This proxy only uses OpenRouter's free models (names ending in :free), so the key isn't charged.",
+  },
+  ollama: {
+    url: "https://ollama.com/settings/keys",
+    steps: [
+      "Create an account or sign in at {a|ollama.com|https://ollama.com/signup}.",
+      "Open {a|Settings → Keys|https://ollama.com/settings/keys}.",
+      "Create a new API key and give it a name.",
+      "Copy the key.",
+      "Paste it below with <b>Ollama Cloud</b> selected and click <b>Check and add</b>.",
+    ],
+    note: "Ollama Cloud has a free plan with usage limits on cloud models.",
+  },
+};
+// Recognisable key formats, to pick the provider when a key is pasted.
+const KEY_PATTERNS = [["gemini", /^AIza[\w-]{30,}$/], ["groq", /^gsk_\w{20,}$/], ["openrouter", /^sk-or-/]];
+
+function guideHtml(text) {
+  // Only our own strings go through here; {a|label|url} -> link opening in a new tab.
+  return text.replace(/\{a\|([^|]+)\|([^}]+)\}/g, (_, label, url) => `<a href="${url}" target="_blank" rel="noopener">${label}</a>`);
+}
+function showGuide(p) {
+  for (const t of $("guide-tabs").children) t.setAttribute("aria-selected", String(t.dataset.p === p));
+  const g = GUIDES[p], box = $("guide"); box.replaceChildren();
+  const ol = el("ol");
+  for (const step of g.steps) { const li = el("li"); li.innerHTML = guideHtml(step); ol.append(li); }
+  const foot = el("div", { class: "gfoot" });
+  foot.append(el("p", { class: "hint" }, g.note));
+  const go = el("button", { class: "primary", type: "button" }, `I have my ${NAMES[p]} key`);
+  go.onclick = () => { pickProvider(p); $("add-section").scrollIntoView({ behavior: "smooth", block: "start" }); setTimeout(() => $("pk-key").focus(), 300); };
+  foot.append(go);
+  box.append(ol, foot);
+}
+function pickProvider(p) {
+  const r = document.querySelector(`input[name=pk-provider][value=${p}]`);
+  if (r) r.checked = true;
+  showGuide(p);
+}
 let pkChoicesBuilt = false;
 function buildChoices() {
   if (pkChoicesBuilt) return; pkChoicesBuilt = true;
@@ -525,7 +613,19 @@ function buildChoices() {
     const txt = el("span"); txt.innerHTML = providerBadge(p, 22);
     const words = el("span"); words.append(el("div", {}, NAMES[p])); words.append(el("div", { class: "hint", style: "margin:0;font-size:11px" }, WHERE[p]));
     lab.append(r, txt, words); $("pk-choices").append(lab);
+    r.onchange = () => showGuide(p);
+    const tab = el("button", { class: "gtab", type: "button", role: "tab", "data-p": p });
+    tab.innerHTML = providerBadge(p, 20); tab.append(NAMES[p]);
+    tab.onclick = () => pickProvider(p);
+    $("guide-tabs").append(tab);
   }
+  showGuide("gemini");
+  // A pasted key in a known format selects its provider.
+  $("pk-key").addEventListener("input", () => {
+    const v = $("pk-key").value.trim();
+    const hit = KEY_PATTERNS.find(([, re]) => re.test(v));
+    if (hit && !document.querySelector(`input[name=pk-provider][value=${hit[0]}]`).checked) pickProvider(hit[0]);
+  });
 }
 function statusOf(k) {
   if (k.paused) return ["paused", "st-paused"];
@@ -548,6 +648,9 @@ function renderProviders(d) {
     const t = el("div"); t.append(el("div", { class: "t" }, NAMES[p]),
       el("div", { class: "s" }, c.keys ? `${c.keys} shared key${c.keys > 1 ? "s" : ""} from ${c.contributors} user${c.contributors > 1 ? "s" : ""}` : "No shared keys yet"),
       el("div", { class: "s" }, c.keys ? `${fmtNum(c.requests)} requests · ${fmtNum(c.tokens)} tokens served` : "Be the first to add one"));
+    const how = el("a", { href: "#guide-section" }, "How to get a key →");
+    how.onclick = (e) => { e.preventDefault(); pickProvider(p); $("guide-section").scrollIntoView({ behavior: "smooth", block: "start" }); };
+    const line = el("div", { class: "s" }); line.append(how); t.append(line);
     card.append(t); return card;
   }));
   if (!d.encryption_ready) { $("pk-error").textContent = "Adding keys isn't switched on for this server yet."; $("pk-error").hidden = false; $("pk-submit").disabled = true; }

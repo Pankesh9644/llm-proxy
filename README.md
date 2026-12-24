@@ -76,6 +76,7 @@ Users can add their own provider API keys at `/providers`. Every key in the pool
 - **Per-key fallback.** Requests rotate over a provider's keys. A key that is out of credits, rate-limited or rejected is skipped until it should work again, and the next key of the same provider is tried (up to 3) before moving to the next provider. A key the provider rejects as invalid is marked "rejected"; its owner can fix it at the provider and click "Check again".
 - **Credit.** Each key shows how many requests and tokens it has served. Owners can pause or remove their keys; admins can pause any key at `/admin`.
 - **Use free-tier keys.** On a paid account, other people's requests would cost the key's owner money; the page warns about this.
+- **How to get a key.** `/providers` has step-by-step instructions for each provider (sign-up link, where the key is, what it starts with, free-tier notes). Pasting a key in a known format (`AIza…` Gemini, `gsk_…` Groq, `sk-or-…` OpenRouter) selects its provider.
 
 ## Models to request
 
