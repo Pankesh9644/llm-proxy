@@ -6,8 +6,8 @@
 // crosses the limit still finishes and the next one is refused.
 // Shared daily cap: one token budget per UTC day for all non-admin users together (settings.shared_daily_tokens,
 // default SHARED_DAILY_TOKENS), so many new accounts can't use up the providers' free quota between them.
-// Requests per minute: request_ticks in D1 (shared by all Cloudflare instances, written right after the
-// request) plus a count kept on this instance, so a burst from one client is caught at once.
+// Requests per minute: request_ticks in D1 (shared by all Cloudflare instances, written as soon as the
+// request is accepted) plus a count kept on this instance, so a burst from one client is caught at once.
 
 const RECENT = new Map(); // "u<user id>" / "k<key id>" -> timestamps of requests this instance accepted in the last minute
 const TICKS = []; // { user_id, key_id, ts } not yet written to D1 (flushed with the logs)
@@ -187,6 +187,13 @@ export async function checkLimits(env, who) {
   while (RECENT.size > 10000) RECENT.delete(RECENT.keys().next().value);
   TICKS.push({ user_id: who.user_id, key_id: who.key_id, ts: now });
   return null;
+}
+
+// Saves the requests just counted right away (call with ctx.waitUntil once a request passes checkLimits), so
+// other Cloudflare instances see them while a long answer is still streaming. Anything left is saved with the logs.
+export async function flushTicks(db) {
+  const stmts = tickStatements(db);
+  if (stmts.length) await db.batch(stmts).catch((err) => console.log(`[llm-request] could not save request ticks: ${err.message}`));
 }
 
 // D1 statements that save the counted requests (run in the same batch as the logs).

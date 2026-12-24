@@ -227,7 +227,7 @@
       <p class="hint" id="kl-name"></p>
       <label for="kl-tokens">Tokens per day (UTC)</label><input id="kl-tokens" inputmode="numeric" placeholder="no limit">
       <label for="kl-rpm">Requests per minute</label><input id="kl-rpm" inputmode="numeric" placeholder="no limit">
-      <p class="hint" style="margin-top:10px">Leave empty for no limit of its own. Your account limits still apply. Takes effect within a minute.</p>
+      <p class="hint" style="margin-top:10px">Leave empty for no limit of its own. Your account limits still apply. Takes effect within 10 seconds.</p>
       <div class="error" id="kl-error" hidden></div>
       <div class="row" style="justify-content:flex-end;margin-top:12px"><button value="cancel" formnovalidate>Cancel</button><button value="save" class="primary">Save</button></div>
     </form>
@@ -447,7 +447,7 @@ function renderKeys(keys, byKey, limits) {
       act.append(lb, " ");
       const b = el("button", { class: "danger" }, "Revoke");
       b.onclick = async () => {
-        if (!confirm(`Revoke "${k.name}"? Apps using it stop working within a minute.`)) return;
+        if (!confirm(`Revoke "${k.name}"? Apps using it stop working within 10 seconds.`)) return;
         await call("POST", `/api/keys/${k.id}/revoke`, {}).catch((err) => alert(err.message));
         load();
       };

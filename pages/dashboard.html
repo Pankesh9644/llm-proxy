@@ -149,7 +149,7 @@
       <div class="hint" id="limits-who"></div>
       <label>Tokens per day (UTC)<input id="lim-tokens" inputmode="numeric" placeholder="default"></label>
       <label>Requests per minute<input id="lim-rpm" inputmode="numeric" placeholder="default"></label>
-      <p class="hint">Leave empty to use the default. 0 = no limit. Takes effect within a minute.</p>
+      <p class="hint">Leave empty to use the default. 0 = no limit. Takes effect within 10 seconds.</p>
       <div class="hint" id="limits-err" style="color:var(--fail)"></div>
       <div class="btns"><button value="cancel" formnovalidate>Cancel</button><button value="save" class="primary" id="lim-save">Save</button></div>
     </form>
@@ -400,7 +400,7 @@ function renderKeyList(td, u, keys) {
         const b = el("button", {}, "Revoke");
         b.title = "Stop this key from working. The user can create a new one unless you disable them.";
         b.onclick = async () => {
-          if (!confirm(`Revoke "${k.name}" (${k.prefix}…) of ${u.email}? Apps using it stop working within a minute. This can't be undone.`)) return;
+          if (!confirm(`Revoke "${k.name}" (${k.prefix}…) of ${u.email}? Apps using it stop working within 10 seconds. This can't be undone.`)) return;
           const res = await fetch(`/logs/api/keys/${k.id}/revoke`, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: "{}" });
           if (!res.ok) alert("Could not revoke the key (" + res.status + ")");
           load();
@@ -493,7 +493,7 @@ function users(data) {
       const b = el("button", {}, u.disabled ? "Enable" : "Disable");
       b.title = u.disabled ? "Let this user log in and use their keys again" : "Block this user's log-in and all their keys";
       b.onclick = async () => {
-        if (!u.disabled && !confirm(`Disable ${u.email}? They are logged out and their keys stop working within a minute.`)) return;
+        if (!u.disabled && !confirm(`Disable ${u.email}? They are logged out and their keys stop working within 10 seconds.`)) return;
         const res = await fetch("/logs/api/users/" + u.id, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ disabled: !u.disabled }) });
         if (!res.ok) alert("Could not update the user (" + res.status + ")");
         load();

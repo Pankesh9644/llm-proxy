@@ -22,7 +22,7 @@ const AUTH_MAX_ATTEMPTS = 20;
 const EXISTS_MAX = 5; // "this email already has an account" answers per IP per 15 minutes (stops checking lists of emails)
 const KEY_FAIL_MAX = 20; // different wrong keys per IP per 15 minutes before key checks from that IP are refused
 const TURNSTILE_VERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
-const KEY_CACHE_MS = 60_000; // a revoked key can keep working for up to this long on a warm instance
+const KEY_CACHE_MS = 10_000; // a revoked key can keep working for up to this long on another warm instance
 
 const enc = new TextEncoder();
 const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)));
@@ -171,7 +171,7 @@ export async function lookupKey(db, key, ctx) {
       WHERE k.key_hash = ? AND k.revoked_at IS NULL AND u.disabled = 0`,
   ).bind(hash).first();
   const who = row ? { user_id: row.user_id, key_id: row.key_id, email: row.email, is_admin: row.is_admin, token_limit: row.token_limit, rpm_limit: row.rpm_limit, key_token_limit: row.key_token_limit, key_rpm_limit: row.key_rpm_limit } : null;
-  KEY_CACHE.set(hash, { who, until: now + (who ? KEY_CACHE_MS : 15_000) });
+  KEY_CACHE.set(hash, { who, until: now + KEY_CACHE_MS });
   if (KEY_CACHE.size > 5000) KEY_CACHE.delete(KEY_CACHE.keys().next().value);
   // "Last used" is updated at most every 5 minutes per key, off the request path.
   if (row && (!row.last_used || now - row.last_used > 5 * 60e3)) {
@@ -461,6 +461,6 @@ export async function setUserDisabled(db, id, disabled) {
   const stmts = [db.prepare("UPDATE users SET disabled = ? WHERE id = ?").bind(disabled ? 1 : 0, id)];
   if (disabled) stmts.push(db.prepare("DELETE FROM sessions WHERE user_id = ?").bind(id));
   const [res] = await db.batch(stmts);
-  KEY_CACHE.clear(); // takes effect at once on this instance; others within KEY_CACHE_MS (15s for re-enabled keys)
+  KEY_CACHE.clear(); // takes effect at once on this instance; others within KEY_CACHE_MS 
   return res.meta.changes > 0;
 }

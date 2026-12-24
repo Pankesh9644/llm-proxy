@@ -4,7 +4,7 @@ import FRIENDLY_JS from "../../pages/friendly.js"; // imported as text (see wran
 import NAV_JS from "../../pages/nav.js";
 import APP_HTML from "./app.html"; // sign-up / log-in / API keys / usage page for users
 import { handleAccount, lookupKey, usageStatements, adminUsers, adminKeys, adminRevokeKey, setUserDisabled, setUserLimits, setUserAdmin, adminResetPassword, sameSite, sessionUser, keyGuessBlocked, recordKeyFailure, KEY_BLOCK_SECONDS } from "./accounts.js";
-import { checkLimits, tickStatements, defaultLimits, parseLimit, isAdmin, isOwner, migrateAdminEmails, ownerEmail, sharedCap, setSharedCap } from "./limits.js";
+import { checkLimits, tickStatements, flushTicks, defaultLimits, parseLimit, isAdmin, isOwner, migrateAdminEmails, ownerEmail, sharedCap, setSharedCap } from "./limits.js";
 import { loadPool, poolStatements, handlePoolApi, adminPool, adminSetPaused } from "./pool.js";
 
 // OpenAI-compatible LLM proxy on Cloudflare Workers (free plan).
@@ -1016,6 +1016,7 @@ async function handleRequest(request, env, ctx) {
         ctx.waitUntil(flushLogs(env));
         return json(429, { error: { message: over.message, type: "rate_limit_exceeded", code: over.code } }, over.headers);
       }
+      if (env.LOGS_DB) ctx.waitUntil(flushTicks(env.LOGS_DB)); // other instances count this request at once
     }
     if (request.method === "POST" && (path === "/v1/embeddings" || path === "/embeddings")) {
       const res = await embeddings(request, env, who, ctx);
