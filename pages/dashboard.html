@@ -289,7 +289,7 @@ function summary(rows) {
   if (!rows.length) { const tr = el("tr"); tr.append(el("td", { colspan: 6, class: "empty" }, "No requests in the last 24 hours.")); tb.append(tr); }
   for (const r of rows) {
     const tr = el("tr");
-    tr.append(el("td", {}, nice(r.provider)));
+    const pn = el("td"); pn.innerHTML = providerBadge(r.provider, 20); pn.append(" " + nice(r.provider)); tr.append(pn);
     for (const v of [fmtNum(r.ok), fmtNum(r.failed), fmtNum(r.tokens_in), fmtNum(r.tokens_out), r.avg_seconds == null ? "—" : r.avg_seconds.toFixed(2) + "s"]) tr.append(el("td", { class: "num" }, v));
     tb.append(tr);
   }
