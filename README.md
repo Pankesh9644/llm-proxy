@@ -65,6 +65,7 @@ Limits apply to `/v1/chat/completions` and `/v1/embeddings` for users' own keys 
   - per-minute limit: `Retry-After` of a few seconds, so clients retry by themselves.
 - **How it counts.** Tokens come from the daily usage table, so the request that crosses the limit still finishes and the next one is refused. Requests per minute are counted in D1 (`request_ticks`, shared by all Cloudflare instances) and in memory on each instance; a burst spread over several instances within a second or two can pass the limit by a few requests.
 - Users see their limit and today's use under **Your limits** on `/dashboard`.
+- **Per key:** on `/keys`, users can give each key its own tokens per day and requests per minute, when creating it or later with **Limits**. Empty means the key has no limit of its own. The account limits still apply to all the user's keys together, so a key limit can only make a key stricter. A key over its limit is refused while the user's other keys keep working; the error says "this key's" limit, and `/logs` shows the key number.
 
 ## Shared provider keys (Cloudflare Worker)
 
@@ -176,7 +177,7 @@ In any app with an "OpenAI Compatible" provider setting, use the proxy URL as th
 | `pages/` | Logs page, overview page (`/admin` on the Worker, `/dashboard` on Docker), shared `friendly.js` and `nav.js` (navigation, logo, icons) |
 | `cloudflare-worker/src/index.js` | Worker: routing, fallback, logs |
 | `cloudflare-worker/src/accounts.js` | Sign-up, log-in, sessions, API keys, usage |
-| `cloudflare-worker/src/limits.js` | Per-user limits: tokens per day, requests per minute |
+| `cloudflare-worker/src/limits.js` | Per-user and per-key limits: tokens per day, requests per minute |
 | `cloudflare-worker/src/pool.js` | Shared provider keys: encryption, checks, pool for routing |
 | `cloudflare-worker/src/app.html` | Users' pages: log in / sign up, dashboard, API keys |
 | `cloudflare-worker/migrations/` | D1 tables: logs, users, sessions, keys, daily usage, provider keys, limits |

@@ -7,8 +7,8 @@
 // Requests per minute: request_ticks in D1 (shared by all Cloudflare instances, written right after the
 // request) plus a count kept on this instance, so a burst from one client is caught at once.
 
-const RECENT = new Map(); // user_id -> timestamps of requests this instance accepted in the last minute
-const TICKS = []; // { user_id, ts } not yet written to D1 (flushed with the logs)
+const RECENT = new Map(); // "u<user id>" / "k<key id>" -> timestamps of requests this instance accepted in the last minute
+const TICKS = []; // { user_id, key_id, ts } not yet written to D1 (flushed with the logs)
 const WINDOW_MS = 60_000;
 
 const asLimit = (v, fallback) => {
@@ -43,47 +43,68 @@ export async function tokensToday(db, userId) {
   return row?.t || 0;
 }
 
-// null = allowed (and counted); otherwise { status: 429, kind, message, retry_after, headers } to send back.
+// null = allowed (and counted); otherwise { log, message, code, headers } for a 429.
+// Checks the account's limits first, then the key's own (if the key has any).
 export async function checkLimits(env, who) {
   if (!who || who.user_id === 0 || !env.LOGS_DB) return null;
+  const db = env.LOGS_DB;
   const lim = limitsFor(who, env);
-  const now = Date.now();
-  const local = (RECENT.get(who.user_id) || []).filter((t) => t > now - WINDOW_MS);
+  const now = Date.now(), day = today();
+  const keyTokens = who.key_token_limit || 0, keyRpm = who.key_rpm_limit || 0;
+  const uKey = `u${who.user_id}`, kKey = `k${who.key_id}`;
+  const recent = (k) => (RECENT.get(k) || []).filter((t) => t > now - WINDOW_MS);
 
-  const [tok, ticks] = await env.LOGS_DB.batch([
-    env.LOGS_DB.prepare("SELECT COALESCE(SUM(tokens_in + tokens_out), 0) AS t FROM usage_daily WHERE user_id = ? AND day = ?").bind(who.user_id, today()),
-    env.LOGS_DB.prepare("SELECT COUNT(*) AS n, MIN(ts) AS first FROM request_ticks WHERE user_id = ? AND ts > ?").bind(who.user_id, now - WINDOW_MS),
-  ]);
-  const used = tok.results[0]?.t || 0;
-  const shared = ticks.results[0] || { n: 0, first: null };
+  const q = [
+    db.prepare("SELECT COALESCE(SUM(tokens_in + tokens_out), 0) AS t FROM usage_daily WHERE user_id = ? AND day = ?").bind(who.user_id, day),
+    db.prepare("SELECT COUNT(*) AS n, MIN(ts) AS first FROM request_ticks WHERE user_id = ? AND ts > ?").bind(who.user_id, now - WINDOW_MS),
+  ];
+  if (keyTokens || keyRpm) q.push(
+    db.prepare("SELECT COALESCE(SUM(tokens_in + tokens_out), 0) AS t FROM usage_daily WHERE user_id = ? AND key_id = ? AND day = ?").bind(who.user_id, who.key_id, day),
+    db.prepare("SELECT COUNT(*) AS n, MIN(ts) AS first FROM request_ticks WHERE key_id = ? AND ts > ?").bind(who.key_id, now - WINDOW_MS),
+  );
+  const res = (await db.batch(q)).map((r) => r.results[0] || {});
 
-  if (lim.tokens_day > 0 && used >= lim.tokens_day) {
-    const retry = secondsToMidnightUtc();
-    return {
-      kind: "daily_tokens",
-      log: `QUOTA daily token limit reached: ${used} of ${lim.tokens_day} tokens today`,
-      message: `Daily token limit reached: you used ${used.toLocaleString("en")} tokens today and your limit is ${lim.tokens_day.toLocaleString("en")}. It resets at 00:00 UTC (in ${retry < 3600 ? Math.ceil(retry / 60) + " min" : Math.round(retry / 3600) + " h"}).`,
-      code: "daily_token_limit_reached",
-      headers: { "Retry-After": String(retry), "x-should-retry": "false", "x-ratelimit-limit-tokens": String(lim.tokens_day), "x-ratelimit-remaining-tokens": "0" },
-    };
+  const checks = [
+    { scope: "account", tokens: lim.tokens_day, rpm: lim.rpm, used: res[0].t || 0, shared: res[1], local: recent(uKey) },
+  ];
+  if (keyTokens || keyRpm) checks.push({ scope: "key", tokens: keyTokens, rpm: keyRpm, used: res[2].t || 0, shared: res[3], local: recent(kKey) });
+
+  for (const c of checks) {
+    const isKey = c.scope === "key";
+    const tag = isKey ? ` key #${who.key_id}` : "";
+    const whose = isKey ? "this key's" : "your";
+    if (c.tokens > 0 && c.used >= c.tokens) {
+      const retry = secondsToMidnightUtc();
+      const when = retry < 3600 ? Math.ceil(retry / 60) + " min" : Math.round(retry / 3600) + " h";
+      return {
+        log: `QUOTA${tag} daily token limit reached: ${c.used} of ${c.tokens} tokens today`,
+        message: isKey
+          ? `This key's daily token limit is reached: it used ${c.used.toLocaleString("en")} tokens today and its limit is ${c.tokens.toLocaleString("en")} (change it on /keys). It resets at 00:00 UTC (in ${when}).`
+          : `Daily token limit reached: you used ${c.used.toLocaleString("en")} tokens today and your limit is ${c.tokens.toLocaleString("en")}. It resets at 00:00 UTC (in ${when}).`,
+        code: isKey ? "key_daily_token_limit_reached" : "daily_token_limit_reached",
+        headers: { "Retry-After": String(retry), "x-should-retry": "false", "x-ratelimit-limit-tokens": String(c.tokens), "x-ratelimit-remaining-tokens": "0" },
+      };
+    }
+    const sharedN = c.shared?.n || 0;
+    const count = Math.max(c.local.length, sharedN);
+    if (c.rpm > 0 && count >= c.rpm) {
+      const oldest = c.local.length >= sharedN ? c.local[0] : c.shared.first;
+      const retry = Math.max(1, Math.ceil(((oldest || now) + WINDOW_MS - now) / 1000));
+      return {
+        log: `QUOTA${tag} request rate limit: ${count} requests in the last minute (limit ${c.rpm})`,
+        message: `Too many requests: ${whose} limit is ${c.rpm} request${c.rpm === 1 ? "" : "s"} per minute. Try again in ${retry} s.`,
+        code: "rate_limit_exceeded",
+        headers: { "Retry-After": String(retry), "x-ratelimit-limit-requests": String(c.rpm), "x-ratelimit-remaining-requests": "0" },
+      };
+    }
   }
-  const count = Math.max(local.length, shared.n || 0);
-  if (lim.rpm > 0 && count >= lim.rpm) {
-    const oldest = local.length >= (shared.n || 0) ? local[0] : shared.first;
-    const retry = Math.max(1, Math.ceil(((oldest || now) + WINDOW_MS - now) / 1000));
-    return {
-      kind: "rpm",
-      log: `QUOTA request rate limit: ${count} requests in the last minute (limit ${lim.rpm})`,
-      message: `Too many requests: your limit is ${lim.rpm} requests per minute. Try again in ${retry} s.`,
-      code: "rate_limit_exceeded",
-      headers: { "Retry-After": String(retry), "x-ratelimit-limit-requests": String(lim.rpm), "x-ratelimit-remaining-requests": "0" },
-    };
-  }
 
-  local.push(now);
-  RECENT.set(who.user_id, local);
-  if (RECENT.size > 5000) RECENT.delete(RECENT.keys().next().value);
-  TICKS.push({ user_id: who.user_id, ts: now });
+  for (const [k, list] of [[uKey, checks[0].local], [kKey, checks[1]?.local || recent(kKey)]]) {
+    list.push(now);
+    RECENT.set(k, list);
+  }
+  while (RECENT.size > 10000) RECENT.delete(RECENT.keys().next().value);
+  TICKS.push({ user_id: who.user_id, key_id: who.key_id, ts: now });
   return null;
 }
 
@@ -91,10 +112,18 @@ export async function checkLimits(env, who) {
 export function tickStatements(db) {
   if (!TICKS.length) return [];
   const rows = TICKS.splice(0, TICKS.length);
-  const stmt = db.prepare("INSERT INTO request_ticks (user_id, ts) VALUES (?, ?)");
-  const out = rows.map((r) => stmt.bind(r.user_id, r.ts));
+  const stmt = db.prepare("INSERT INTO request_ticks (user_id, key_id, ts) VALUES (?, ?, ?)");
+  const out = rows.map((r) => stmt.bind(r.user_id, r.key_id ?? null, r.ts));
   if (Math.random() < 0.1) out.push(db.prepare("DELETE FROM request_ticks WHERE ts < ?").bind(Date.now() - 5 * WINDOW_MS));
   return out;
+}
+
+// A key's own limit: empty or 0 = none (only the account's limits apply), else a positive whole number.
+export function parseKeyLimit(v, max) {
+  if (v === null || v === "" || v === undefined || v === 0 || v === "0") return { ok: true, value: null };
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < 1 || n > max) return { ok: false };
+  return { ok: true, value: n };
 }
 
 // Admin: set a user's limits. Each value: null = default, 0 = no limit, else a positive whole number.

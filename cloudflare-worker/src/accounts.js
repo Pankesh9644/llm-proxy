@@ -1,4 +1,4 @@
-import { limitsFor } from "./limits.js";
+import { limitsFor, parseKeyLimit } from "./limits.js";
 // User accounts for the proxy: sign-up / log-in (email + password), sessions (cookie), personal
 // API keys, and per-day usage. Everything lives in the D1 database bound as LOGS_DB.
 //
@@ -115,10 +115,10 @@ export async function lookupKey(db, key, ctx) {
   const hit = KEY_CACHE.get(hash);
   if (hit && hit.until > now) return hit.who;
   const row = await db.prepare(
-    `SELECT k.id AS key_id, k.user_id, u.email, u.token_limit, u.rpm_limit, k.last_used FROM api_keys k JOIN users u ON u.id = k.user_id
+    `SELECT k.id AS key_id, k.user_id, u.email, u.token_limit, u.rpm_limit, k.token_limit AS key_token_limit, k.rpm_limit AS key_rpm_limit, k.last_used FROM api_keys k JOIN users u ON u.id = k.user_id
       WHERE k.key_hash = ? AND k.revoked_at IS NULL AND u.disabled = 0`,
   ).bind(hash).first();
-  const who = row ? { user_id: row.user_id, key_id: row.key_id, email: row.email, token_limit: row.token_limit, rpm_limit: row.rpm_limit } : null;
+  const who = row ? { user_id: row.user_id, key_id: row.key_id, email: row.email, token_limit: row.token_limit, rpm_limit: row.rpm_limit, key_token_limit: row.key_token_limit, key_rpm_limit: row.key_rpm_limit } : null;
   KEY_CACHE.set(hash, { who, until: now + (who ? KEY_CACHE_MS : 15_000) });
   if (KEY_CACHE.size > 5000) KEY_CACHE.delete(KEY_CACHE.keys().next().value);
   // "Last used" is updated at most every 5 minutes per key, off the request path.
@@ -166,6 +166,13 @@ async function userUsage(db, userId) {
     db.prepare(`SELECT SUM(requests) AS requests, SUM(tokens_in) AS tokens_in, SUM(tokens_out) AS tokens_out FROM usage_daily WHERE user_id = ?`).bind(userId).first(),
   ]);
   return { since, today: dayOffset(0), days: days.results, by_key: byKey.results, by_provider: byProvider.results, total: total || {} };
+}
+
+// A key's own limits from a request body; null if a value is not valid.
+const KEY_LIMIT_ERROR = "Key limits must be whole numbers above 0, or empty for no limit of its own.";
+function keyLimits(body) {
+  const t = parseKeyLimit(body.token_limit, 1_000_000_000), r = parseKeyLimit(body.rpm_limit, 100_000);
+  return t.ok && r.ok ? { token_limit: t.value, rpm_limit: r.value } : null;
 }
 
 // ---- Routes: /auth/* and /api/* (the account page) ---------------------------------------------
@@ -224,8 +231,10 @@ export async function handleAccount(request, env, path) {
 
   if (method === "GET" && path === "/api/me") {
     const keys = await db.prepare(
-      "SELECT id, name, prefix, created_at, last_used, revoked_at FROM api_keys WHERE user_id = ? ORDER BY revoked_at IS NOT NULL, created_at DESC",
-    ).bind(user.id).all();
+      `SELECT k.id, k.name, k.prefix, k.created_at, k.last_used, k.revoked_at, k.token_limit, k.rpm_limit,
+              (SELECT COALESCE(SUM(d.tokens_in + d.tokens_out), 0) FROM usage_daily d WHERE d.user_id = k.user_id AND d.key_id = k.id AND d.day = ?) AS tokens_today
+         FROM api_keys k WHERE k.user_id = ? ORDER BY k.revoked_at IS NOT NULL, k.created_at DESC`,
+    ).bind(dayOffset(0), user.id).all();
     const row = await db.prepare("SELECT token_limit, rpm_limit FROM users WHERE id = ?").bind(user.id).first();
     const usage = await userUsage(db, user.id);
     const t = usage.days.find((d) => d.day === usage.today);
@@ -247,12 +256,26 @@ export async function handleAccount(request, env, path) {
       body = await request.json();
     } catch {}
     const name = String(body.name || "").trim().slice(0, 60) || "My key";
+    const kl = keyLimits(body);
+    if (!kl) return fail(400, KEY_LIMIT_ERROR);
     const live = await db.prepare("SELECT COUNT(*) AS n FROM api_keys WHERE user_id = ? AND revoked_at IS NULL").bind(user.id).first();
     if ((live?.n || 0) >= 20) return fail(400, "You can have at most 20 active keys. Revoke one first.");
     const key = KEY_PREFIX + randomToken(32);
-    const row = await db.prepare("INSERT INTO api_keys (user_id, name, key_hash, prefix, created_at) VALUES (?, ?, ?, ?, ?) RETURNING id")
-      .bind(user.id, name, await sha256(key), key.slice(0, KEY_PREFIX.length + 6), Date.now()).first();
+    const row = await db.prepare("INSERT INTO api_keys (user_id, name, key_hash, prefix, created_at, token_limit, rpm_limit) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id")
+      .bind(user.id, name, await sha256(key), key.slice(0, KEY_PREFIX.length + 6), Date.now(), kl.token_limit, kl.rpm_limit).first();
     return json(200, { id: row.id, name, key }); // the only time the full key is returned
+  }
+
+  const setLimits = path.match(/^\/api\/keys\/(\d+)\/limits$/);
+  if (method === "POST" && setLimits) {
+    const body = await request.json().catch(() => ({}));
+    const kl = keyLimits(body);
+    if (!kl) return fail(400, KEY_LIMIT_ERROR);
+    const res = await db.prepare("UPDATE api_keys SET token_limit = ?, rpm_limit = ? WHERE id = ? AND user_id = ? AND revoked_at IS NULL")
+      .bind(kl.token_limit, kl.rpm_limit, Number(setLimits[1]), user.id).run();
+    if (!res.meta.changes) return fail(404, "Key not found");
+    KEY_CACHE.clear(); // this instance applies it at once; others within KEY_CACHE_MS
+    return json(200, { ok: true, ...kl });
   }
 
   const revoke = path.match(/^\/api\/keys\/(\d+)\/revoke$/);

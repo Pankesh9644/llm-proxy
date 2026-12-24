@@ -58,6 +58,12 @@
   .limbar { height: 8px; border-radius: 4px; background: var(--line); margin: 8px 0 4px; overflow: hidden; }
   .limbar > div { height: 100%; border-radius: 4px; background: var(--accent); width: 0; }
   .limbar > div.full { background: var(--fail); }
+  .lim-field { width: 150px; }
+  td.over { color: var(--fail); font-weight: 600; }
+  td.hint-cell { color: var(--muted); }
+  td.nowrap { white-space: nowrap; }
+  dialog { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--text); padding: 18px 20px; width: min(420px, 92vw); }
+  dialog::backdrop { background: rgba(0,0,0,.4); }
   .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
   .tile { border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; }
   .tile .label { font-size: 12px; color: var(--muted); }
@@ -170,17 +176,31 @@
     <p class="hint">Use a key as the Bearer token / API key. Each key is shown once when you create it; only a fingerprint of it is stored.</p>
     <form class="row" id="key-form">
       <div class="grow"><label for="key-name">Key name</label><input id="key-name" placeholder="e.g. Hermes laptop" maxlength="60"></div>
+      <div class="lim-field"><label for="key-tokens">Tokens per day</label><input id="key-tokens" inputmode="numeric" placeholder="no limit"></div>
+      <div class="lim-field"><label for="key-rpm">Requests per min</label><input id="key-rpm" inputmode="numeric" placeholder="no limit"></div>
       <button class="primary" type="submit" data-icon="plus">Create key</button>
     </form>
+    <p class="hint" id="key-limits-hint" style="margin:8px 0 0">Key limits are optional: use them to cap a script or app that uses this key. Your account limits apply to all your keys together.</p>
     <div class="newkey" id="newkey" hidden>
       <strong>Copy your new key now.</strong> You won't be able to see it again.
       <div class="k" id="newkey-value"></div>
       <button id="copy-key" data-icon="copy">Copy</button> <button id="hide-key" data-icon="check">Done</button>
     </div>
     <div class="error" id="key-error" hidden></div>
-    <table style="margin-top:12px"><thead><tr><th>Name</th><th>Key</th><th>Created</th><th>Last used</th><th class="num">Tokens (30 days)</th><th></th></tr></thead>
+    <table style="margin-top:12px"><thead><tr><th>Name</th><th>Key</th><th>Created</th><th>Last used</th><th class="num">Tokens today</th><th>Key limits</th><th class="num">Tokens (30 days)</th><th></th></tr></thead>
       <tbody id="keys"></tbody></table>
   </section>
+  <dialog id="key-limits-dlg">
+    <form method="dialog" id="key-limits-form">
+      <h3 style="margin:0 0 4px;font-size:16px">Limits for this key</h3>
+      <p class="hint" id="kl-name"></p>
+      <label for="kl-tokens">Tokens per day (UTC)</label><input id="kl-tokens" inputmode="numeric" placeholder="no limit">
+      <label for="kl-rpm">Requests per minute</label><input id="kl-rpm" inputmode="numeric" placeholder="no limit">
+      <p class="hint" style="margin-top:10px">Leave empty for no limit of its own. Your account limits still apply. Takes effect within a minute.</p>
+      <div class="error" id="kl-error" hidden></div>
+      <div class="row" style="justify-content:flex-end;margin-top:12px"><button value="cancel" formnovalidate>Cancel</button><button value="save" class="primary">Save</button></div>
+    </form>
+  </dialog>
   <section>
     <h2 data-icon="book">How to use</h2>
     <dl>
@@ -297,8 +317,8 @@ $("auth-form").onsubmit = async (e) => {
 $("key-form").onsubmit = async (e) => {
   e.preventDefault(); $("key-error").hidden = true;
   try {
-    const k = await call("POST", "/api/keys", { name: $("key-name").value });
-    $("newkey-value").textContent = k.key; $("newkey").hidden = false; $("key-name").value = "";
+    const k = await call("POST", "/api/keys", { name: $("key-name").value, token_limit: limitValue("key-tokens"), rpm_limit: limitValue("key-rpm") });
+    $("newkey-value").textContent = k.key; $("newkey").hidden = false; $("key-name").value = ""; $("key-tokens").value = ""; $("key-rpm").value = "";
     fillSnippets(k.key);
     await load();
   } catch (err) { $("key-error").textContent = err.message; $("key-error").hidden = false; }
@@ -308,17 +328,53 @@ $("copy-key").onclick = async () => {
 };
 $("hide-key").onclick = () => { $("newkey").hidden = true; $("newkey-value").textContent = ""; fillSnippets(); };
 
-function renderKeys(keys, byKey) {
+// "50,000" / "50k" / "" -> number or null (empty = no limit).
+function limitValue(id) {
+  const v = $(id).value.trim().toLowerCase().replace(/[\s,_]/g, "");
+  if (!v) return null;
+  const m = v.match(/^(\d+(?:\.\d+)?)(k|m)?$/);
+  return m ? Math.round(Number(m[1]) * (m[2] === "m" ? 1e6 : m[2] === "k" ? 1e3 : 1)) : v;
+}
+function keyLimitText(k) {
+  const parts = [k.token_limit && fmtNum(k.token_limit) + " tokens/day", k.rpm_limit && k.rpm_limit + "/min"].filter(Boolean);
+  return parts.length ? parts.join(" · ") : "None";
+}
+function editKeyLimits(k) {
+  const dlg = $("key-limits-dlg");
+  $("kl-name").textContent = `${k.name} (${k.prefix}…)`;
+  $("kl-tokens").value = k.token_limit ?? ""; $("kl-rpm").value = k.rpm_limit ?? "";
+  $("kl-error").hidden = true;
+  $("key-limits-form").onsubmit = async (e) => {
+    if (e.submitter?.value !== "save") return;
+    e.preventDefault();
+    try {
+      await call("POST", `/api/keys/${k.id}/limits`, { token_limit: limitValue("kl-tokens"), rpm_limit: limitValue("kl-rpm") });
+      dlg.close(); load();
+    } catch (err) { $("kl-error").textContent = err.message; $("kl-error").hidden = false; }
+  };
+  dlg.showModal();
+}
+
+function renderKeys(keys, byKey, limits) {
   const tokens = new Map(byKey.map((k) => [k.key_id, (k.tokens_in || 0) + (k.tokens_out || 0)]));
+  if (limits) $("key-limits-hint").textContent = "Key limits are optional: use them to cap a script or app that uses this key. "
+    + `Your account limits apply to all your keys together: ${limits.tokens_day ? fmtNum(limits.tokens_day) + " tokens a day" : "no daily limit"}, ${limits.rpm ? limits.rpm + " requests a minute" : "no per-minute limit"}.`;
   const tb = $("keys"); tb.replaceChildren();
-  if (!keys.length) { const tr = el("tr"); tr.append(el("td", { colspan: 6, class: "hint" }, "No keys yet. Create one above.")); tb.append(tr); return; }
+  if (!keys.length) { const tr = el("tr"); tr.append(el("td", { colspan: 8, class: "hint" }, "No keys yet. Create one above.")); tb.append(tr); return; }
   for (const k of keys) {
     const tr = el("tr");
     const name = el("td", {}, k.name + " ");
     if (k.revoked_at) name.append(el("span", { class: "badge b-off" }, "revoked"));
-    tr.append(name, el("td", { class: "mono" }, k.prefix + "…"), el("td", {}, fmtDate(k.created_at)), el("td", {}, fmtDate(k.last_used)), el("td", { class: "num" }, fmtNum(tokens.get(k.id))));
-    const act = el("td", { class: "num" });
+    const over = k.token_limit && k.tokens_today >= k.token_limit;
+    const today = el("td", { class: "num" + (over ? " over" : "") }, fmtNum(k.tokens_today || 0));
+    if (over) today.title = "This key reached its daily limit; it works again at 00:00 UTC";
+    tr.append(name, el("td", { class: "mono nowrap" }, k.prefix + "…"), el("td", {}, fmtDate(k.created_at)), el("td", {}, fmtDate(k.last_used)), today,
+      el("td", { class: "nowrap" + (k.token_limit || k.rpm_limit ? "" : " hint-cell") }, k.revoked_at ? "—" : keyLimitText(k)), el("td", { class: "num" }, fmtNum(tokens.get(k.id))));
+    const act = el("td", { class: "num nowrap" });
     if (!k.revoked_at) {
+      const lb = el("button", {}, "Limits");
+      lb.onclick = () => editKeyLimits(k);
+      act.append(lb, " ");
       const b = el("button", { class: "danger" }, "Revoke");
       b.onclick = async () => {
         if (!confirm(`Revoke "${k.name}"? Apps using it stop working within a minute.`)) return;
@@ -532,7 +588,7 @@ async function load() {
       LIMITS = me.limits || null; renderLimits(LIMITS);
       renderUsage(me.usage); renderByKey(me.keys, me.usage.by_key);
     } else {
-      renderKeys(me.keys, me.usage.by_key);
+      renderKeys(me.keys, me.usage.by_key, me.limits);
       if ($("newkey").hidden) fillSnippets();
     }
   } catch (err) {

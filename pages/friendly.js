@@ -71,10 +71,12 @@ function describe(r) {
     case "BACK": return `Trying ${nice(f(/^BACK\s+([\w#-]+)/))} again: its pause is over`;
     case "LIMIT": return `All providers are out of credits, request refused: ${m.replace(/^LIMIT\s+all providers out of credits:\s*/, "")}`;
     case "QUOTA": {
+      // "QUOTA key #N ..." = the API key's own limit; without it, the account's.
+      const k = f(/^QUOTA key #(\d+)/), whose = k ? `key #${k}'s ` : "";
       const d = m.match(/daily token limit reached: (\d+) of (\d+)/);
-      if (d) return `Request refused: daily token limit reached (${num(d[1])} tokens used today, limit ${num(d[2])}; resets at 00:00 UTC)`;
+      if (d) return `Request refused: ${whose}daily token limit reached (${num(d[1])} tokens used today, limit ${num(d[2])}; resets at 00:00 UTC)`;
       const q = m.match(/(\d+) requests in the last minute \(limit (\d+)\)/);
-      if (q) return `Request refused: too many requests (limit ${num(q[2])} per minute)`;
+      if (q) return `Request refused: too many requests (${whose}limit ${num(q[2])} per minute)`;
       return m.replace(/^QUOTA\s+/, "Request refused: ");
     }
     case "ROUTE": {
