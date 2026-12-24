@@ -218,5 +218,6 @@ In any app with an "OpenAI Compatible" provider setting, use the proxy URL as th
 
 - Keys live only in Worker secrets and, for local testing, in `cloudflare-worker/.dev.vars` (git-ignored). Keep a copy of `KEY_SECRET`: without it the shared provider keys can't be decrypted.
 - A deployed Worker is reachable by anyone who has the URL, so use a long random master key, for example from `openssl rand -hex 24`.
+- Every response carries security headers: pages get a Content-Security-Policy where only scripts with that response's nonce run (plus Turnstile, loaded by them) and no other site can frame them; all responses get `nosniff`, `Referrer-Policy`, HSTS and `X-Frame-Options: DENY`.
 - Wrong keys are counted per IP (API keys, the master key on `/v1`, and the master key on `/admin`). After 20 *different* wrong keys in 15 minutes, every key from that IP is refused with 429 until the 15 minutes pass, even the right one, so keys can't be guessed by trying. The same wrong key sent again (an old saved password, a client not updated yet) counts once, so it can't lock you out. Logging in with an account isn't affected.
 - Free tiers change their models and limits often. If a provider starts returning 404 for its model, update the model name in `cloudflare-worker/src/index.js`.
