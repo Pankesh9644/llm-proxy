@@ -15,7 +15,10 @@ import { limitsFor, parseKeyLimit } from "./limits.js";
 
 const PBKDF2_ITERATIONS = 100_000; // Cloudflare's maximum for PBKDF2
 const SESSION_DAYS = 30;
-const COOKIE = "llm_sid";
+// "__Host-": browsers only accept it from this exact host, over HTTPS, with Path=/ (no subdomain can set or
+// overwrite it). Sessions from before 2026-12-24 used "llm_sid" and are still read until they expire.
+const COOKIE = "__Host-llm_sid";
+const LEGACY_COOKIE = "llm_sid";
 export const KEY_PREFIX = "sk-llm-";
 const AUTH_WINDOW_MS = 15 * 60 * 1000;
 const AUTH_MAX_ATTEMPTS = 20;
@@ -67,8 +70,12 @@ function cookieHeader(value, maxAgeSeconds) {
 }
 
 function readCookie(request) {
-  const m = (request.headers.get("Cookie") || "").match(new RegExp(`(?:^|;\\s*)${COOKIE}=([^;]+)`));
-  return m ? m[1] : null;
+  const all = request.headers.get("Cookie") || "";
+  for (const name of [COOKIE, LEGACY_COOKIE]) {
+    const m = all.match(new RegExp(`(?:^|;\\s*)${name}=([^;]+)`));
+    if (m) return m[1];
+  }
+  return null;
 }
 
 // State-changing browser requests: JSON body, sent from this site (blocks cross-site form posts).
@@ -290,7 +297,9 @@ export async function handleAccount(request, env, path) {
   if (method === "POST" && path === "/auth/logout") {
     const token = readCookie(request);
     if (token) await db.prepare("DELETE FROM sessions WHERE token_hash = ?").bind(await sha256(token)).run();
-    return json(200, { ok: true }, { "Set-Cookie": cookieHeader("", 0) });
+    const res = json(200, { ok: true }, { "Set-Cookie": cookieHeader("", 0) });
+    res.headers.append("Set-Cookie", `${LEGACY_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`); // old name too
+    return res;
   }
 
   const user = await sessionUser(request, db);
