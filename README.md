@@ -56,7 +56,7 @@ npx wrangler secret put ADMIN_EMAILS   # e.g. you@example.com,teammate@example.c
 
 ## Traffic limits
 
-Limits apply to `/v1/chat/completions` and `/v1/embeddings` for users' own keys (`sk-llm-…`). The master key and admins (`ADMIN_EMAILS`) have no account limits; limits an admin sets on their own keys still apply.
+Limits apply to `/v1/chat/completions` and `/v1/embeddings` for users' own keys (`sk-llm-…`). The master key and admins (`ADMIN_EMAILS`) are never limited, including by limits set on an admin's own keys.
 
 - **Defaults** are `DEFAULT_DAILY_TOKENS` and `DEFAULT_RPM` in `cloudflare-worker/wrangler.toml` (`0` = no limit). Change them and deploy.
 - **Per user:** on `/admin`, **Limits** next to a user sets their own values. Empty means the default and `0` means no limit. The change takes effect within a minute.

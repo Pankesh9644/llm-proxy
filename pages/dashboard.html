@@ -368,7 +368,8 @@ function renderKeyList(td, u, keys) {
     t.append(head);
     for (const k of keys) {
       const r = el("tr", k.revoked_at ? { class: "revoked" } : {});
-      const lim = [k.token_limit && fmtNum(k.token_limit) + " tokens/day", k.rpm_limit && k.rpm_limit + "/min"].filter(Boolean).join(" · ") || "None";
+      let lim = [k.token_limit && fmtNum(k.token_limit) + " tokens/day", k.rpm_limit && k.rpm_limit + "/min"].filter(Boolean).join(" · ") || "None";
+      if (u.admin && lim !== "None") lim += " (ignored: admin)";
       r.append(el("td", {}, k.name + (k.revoked_at ? " (revoked " + fmtDay(k.revoked_at) + ")" : "")), el("td", { class: "mono" }, k.prefix + "…"),
         el("td", {}, fmtDay(k.created_at)), el("td", {}, fmtAgo(k.last_used)), el("td", { class: "num" }, fmtNum(k.tokens_today)),
         el("td", { class: "num" }, fmtNum(k.tokens_30d)), el("td", {}, k.revoked_at ? "—" : lim));

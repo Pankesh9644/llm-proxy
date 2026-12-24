@@ -357,7 +357,8 @@ function editKeyLimits(k) {
 
 function renderKeys(keys, byKey, limits) {
   const tokens = new Map(byKey.map((k) => [k.key_id, (k.tokens_in || 0) + (k.tokens_out || 0)]));
-  if (limits) $("key-limits-hint").textContent = "Key limits are optional: use them to cap a script or app that uses this key. "
+  if (limits && limits.admin) $("key-limits-hint").textContent = "You are an admin, so no limits apply to your keys: key limits you set here are saved but ignored.";
+  else if (limits) $("key-limits-hint").textContent = "Key limits are optional: use them to cap a script or app that uses this key. "
     + `Your account limits apply to all your keys together: ${limits.tokens_day ? fmtNum(limits.tokens_day) + " tokens a day" : "no daily limit"}, ${limits.rpm ? limits.rpm + " requests a minute" : "no per-minute limit"}.`;
   const tb = $("keys"); tb.replaceChildren();
   if (!keys.length) { const tr = el("tr"); tr.append(el("td", { colspan: 8, class: "hint" }, "No keys yet. Create one above.")); tb.append(tr); return; }
@@ -416,7 +417,7 @@ function renderLimits(l) {
     $("lim-tokens-text").textContent = `${fmtNum(l.tokens_today)} tokens used today · no limits (you are an admin)`;
     $("lim-rpm-text").textContent = "";
     $("lim-bar").hidden = true;
-    $("lim-note").textContent = "Admins have no account limits. Limits you set on your own keys still apply to those keys.";
+    $("lim-note").textContent = "Admins are never limited, including limits set on their own keys.";
     return;
   }
   $("lim-note").textContent = l.tokens_day && pct >= 100

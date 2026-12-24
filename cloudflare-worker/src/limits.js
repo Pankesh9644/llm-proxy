@@ -54,11 +54,13 @@ export async function tokensToday(db, userId) {
 }
 
 // null = allowed (and counted); otherwise { log, message, code, headers } for a 429.
-// Checks the account's limits first (none for admins), then the key's own (if the key has any).
+// Checks the account's limits first, then the key's own (if the key has any).
+// The master key and admins (ADMIN_EMAILS) are never limited, not even by limits set on their keys.
 export async function checkLimits(env, who) {
   if (!who || who.user_id === 0 || !env.LOGS_DB) return null;
-  const db = env.LOGS_DB;
   const lim = limitsFor(who, env);
+  if (lim.admin) return null;
+  const db = env.LOGS_DB;
   const now = Date.now(), day = today();
   const keyTokens = who.key_token_limit || 0, keyRpm = who.key_rpm_limit || 0;
   const uKey = `u${who.user_id}`, kKey = `k${who.key_id}`;
