@@ -515,7 +515,6 @@ async function load() {
   try {
     const [s, sum, hourly, recent] = await Promise.all([api("/logs/api/status"), api("/logs/api/summary"), api("/logs/api/hourly?offset=" + -new Date().getTimezoneOffset()), api("/logs/api/rows?limit=500")]);
     if (s.proxy) { $("where").textContent = s.proxy + " ·"; document.title = "dashboard · " + s.proxy; }
-    // Users exist only on the Cloudflare Worker; the Docker proxy answers 404 and the section stays hidden.
     api("/logs/api/users").then(users).catch(() => {});
     api("/logs/api/pool").then(pool).catch(() => {});
     tiles(sum.rows); lastHours = hourly.rows; chart(lastHours); providers(s); routing(s); summary(sum.rows); problems(recent.rows);

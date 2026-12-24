@@ -22,7 +22,7 @@ binding = "LOGS_DB"
 database_name = "llm-logs"
 database_id = "39a896c3-488f-48f5-a62e-df9e6e0ec961"
 
-# The /logs and /dashboard pages and their script (../pages/, shared with the Docker proxy) are imported as text.
+# The pages in ../pages/ and their scripts are imported as text.
 [[rules]]
 type = "Text"
 globs = ["**/*.html", "**/pages/*.js"]

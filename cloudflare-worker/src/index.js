@@ -1,4 +1,4 @@
-import LOGS_HTML from "../../pages/logs.html"; // pages shared with the local Docker proxy
+import LOGS_HTML from "../../pages/logs.html"; // pages in ../../pages, imported as text (see wrangler.toml)
 import DASHBOARD_HTML from "../../pages/dashboard.html";
 import FRIENDLY_JS from "../../pages/friendly.js"; // imported as text (see wrangler.toml)
 import NAV_JS from "../../pages/nav.js";

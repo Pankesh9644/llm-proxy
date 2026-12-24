@@ -1,6 +1,6 @@
 # llm-proxy
 
-An OpenAI-compatible endpoint that sends each request to a free LLM provider and fails over to the next one when a provider is out of quota. Point any OpenAI client at it and you get one URL, one key and four free tiers behind them (five on the Cloudflare Worker).
+An OpenAI-compatible endpoint that sends each request to a free LLM provider and fails over to the next one when a provider is out of quota. Point any OpenAI client at it and you get one URL, one key and five free tiers behind them. It runs as a Cloudflare Worker on the free Workers plan, so it needs no server. Anyone can sign up, create their own API keys and see their usage; the admin page shows usage per user.
 
 | Order | Provider | Model |
 |---|---|---|
@@ -8,26 +8,21 @@ An OpenAI-compatible endpoint that sends each request to a free LLM provider and
 | 2 | Groq | `qwen/qwen3.8-27b` |
 | 3 | OpenRouter | `liquid/lfm-3-1.7b:free` |
 | 4 | Ollama Cloud | `gpt-oss:20b` |
-| 5 | Cloudflare Workers AI (Worker only) | `@cf/google/gemma-4-26b-a4b-it` |
+| 5 | Cloudflare Workers AI | `@cf/google/gemma-4-26b-a4b-it` |
 
 Embeddings use Gemini's `gemini-embedding-2` (1536 dimensions by default).
 
-The same proxy comes in two forms:
-
-- **Local Docker** (`./`), a [LiteLLM](https://github.com/BerriAI/litellm) proxy on `http://localhost:4000`. One master key, for your own use.
-- **Cloudflare Worker** (`cloudflare-worker/`), which runs on the free Workers plan and needs no server. Anyone can sign up, create their own API keys and see their usage; the dashboard shows usage per user.
-
 ## What it does
 
-- **Fallback.** If a provider fails or is out of quota, the request moves to the next one. The response header says which provider answered: `x-llm-provider` on the Worker, `x-litellm-model-group` on Docker.
+- **Fallback.** If a provider fails or is out of quota, the request moves to the next one. The `x-llm-provider` response header says which provider answered.
 - **Pick a provider, keep the fallback.** Asking for `groq-chat` tries Groq first, then the rest of the chain.
 - **Routing by size (`auto-chat`).** Small requests go to Groq first, medium ones to Gemini, and large ones to providers with big context windows.
 - **Skips providers that can't take the request.** A provider that runs out of credits, or hits a daily or per-minute limit, is skipped until it resets. A request larger than a provider's limit skips that provider. Groq's free tier allows 8,000 tokens per minute, so larger requests go elsewhere.
 - **Clear error when everything is out.** If no provider is left, you get HTTP 429 with `"code": "credit_limit"` and a `Retry-After` header.
 - **Request cleanup for Gemini.** Fields Gemini rejects (for example `thinking`, `seed`, penalties) are dropped or translated. Tool calls get the thought signature Gemini 3 requires, which LangChain clients drop.
-- **Logs and dashboard.** `/logs` is a live, terminal-style log written in plain English ("Answered by Gemini · 1.3s · 9,038 tokens", "OpenRouter paused for 60 min: daily limit reached"), with a switch to the raw lines. `/dashboard` shows totals for the last 24 hours, requests per hour, provider status, routing order and recent problems.
+- **Logs and dashboard.** `/logs` is a live, terminal-style log written in plain English ("Answered by Gemini · 1.3s · 9,038 tokens", "OpenRouter paused for 60 min: daily limit reached"), with a switch to the raw lines. `/admin` shows totals for the last 24 hours, requests per hour, provider status, routing order and recent problems.
 
-## Pages and access (Cloudflare Worker)
+## Pages and access
 
 | Route | Not logged in | Logged in |
 |---|---|---|
@@ -48,7 +43,7 @@ npx wrangler secret put ADMIN_EMAILS   # e.g. you@example.com,teammate@example.c
 
 **The owner** is the first email in `ADMIN_EMAILS`, or the `OWNER_EMAIL` secret if you set one. Requests made with the master key are counted as the owner's (shown as "Master key" in their usage by key), so there is no separate owner row on `/admin`. The owner is never limited and can't be disabled.
 
-## User accounts (Cloudflare Worker)
+## User accounts
 
 - **Sign up and keys.** Users open the Worker's home page (`/`), create an account with email and password, and create API keys (`sk-llm-…`). A key is shown once; only its SHA-256 is stored. Users can revoke keys.
 - **Usage.** Each user sees their tokens and answered requests per day (last 30 days), per key and per provider.
@@ -70,7 +65,7 @@ Limits apply to `/v1/chat/completions` and `/v1/embeddings` for users' own keys 
 - Users see their limit and today's use under **Your limits** on `/dashboard`.
 - **Per key:** on `/keys`, users can give each key its own tokens per day and requests per minute, when creating it or later with **Limits**. Empty means the key has no limit of its own. The account limits still apply to all the user's keys together, so a key limit can only make a key stricter. A key over its limit is refused while the user's other keys keep working; the error says "this key's" limit, and `/logs` shows the key number.
 
-## Shared provider keys (Cloudflare Worker)
+## Shared provider keys
 
 Users can add their own provider API keys at `/providers`. Every key in the pool serves **everyone's** requests, next to the owner's keys from Worker secrets.
 
@@ -90,16 +85,15 @@ Users can add their own provider API keys at `/providers`. Every key in the pool
 | `groq-chat` | Groq first, then the others |
 | `openrouter-chat` | OpenRouter first, then the others |
 | `ollama` | Ollama first, then the others |
-| `workers-ai-chat` | Workers AI first, then the others (Worker only) |
+| `workers-ai-chat` | Workers AI first, then the others |
 | `embed` | Embeddings (`/v1/embeddings`) |
 
 ## Get the free API keys
 
 All four providers have a free tier, and each key takes a couple of minutes to get. The same steps are on the Worker's `/providers` page.
 
-A key can go in three places:
-- `.env` for the Docker proxy;
-- the Worker's secrets (`wrangler secret put …`);
+A key can go in two places:
+- the Worker's secrets (`wrangler secret put …`), as the owner's own key;
 - the shared pool on `/providers`, where any user can add one.
 
 You can leave any key out. That provider's requests fail and the chain moves on.
@@ -139,21 +133,9 @@ This proxy only uses OpenRouter's free models (names ending in `:free`), so the 
 
 Ollama Cloud has a free plan with usage limits on cloud models.
 
-### Cloudflare Workers AI (Worker only)
+### Cloudflare Workers AI
 
-No key needed. The Worker calls Cloudflare's own GPUs through the `[ai]` binding in `wrangler.toml`, billed to the same Cloudflare account. The free allowance is 10,000 neurons a day (resets at 00:00 UTC); the model is a light one, so that's roughly a few hundred short chats. When it runs out, Workers AI is skipped until the next day, just like a provider at its daily limit. Thinking is off unless the client asks for reasoning (`reasoning_effort` / `thinking`). The Docker proxy doesn't have it, because it would need a Cloudflare API token.
-
-## Run locally with Docker
-
-```sh
-cp .env.example .env    # add your keys and choose a LITELLM_MASTER_KEY
-./run.sh                # starts the proxy on :4000
-./test.sh               # one test request (optional model name: ./test.sh groq-chat)
-./logs.sh               # follow which provider handles each request
-./status.sh             # which providers are available, and when exhausted ones reset
-```
-
-Live logs are at http://localhost:4000/logs and the dashboard is at http://localhost:4000/dashboard. In the browser sign-in prompt, enter any username and use your master key as the password.
+No key needed. The Worker calls Cloudflare's own GPUs through the `[ai]` binding in `wrangler.toml`, billed to the same Cloudflare account. The free allowance is 10,000 neurons a day (resets at 00:00 UTC); the model is a light one, so that's roughly a few hundred short chats. When it runs out, Workers AI is skipped until the next day, just like a provider at its daily limit. Thinking is off unless the client asks for reasoning (`reasoning_effort` / `thinking`).
 
 ## Deploy the Cloudflare Worker
 
@@ -177,7 +159,7 @@ npx wrangler secret put OLLAMA_API_KEY
 npm run deploy
 ```
 
-To test locally, put the same five values in `cloudflare-worker/.dev.vars` and run `npm run dev`, which serves on `:8787`. `npm run logs` tails the deployed Worker.
+To test locally, put the same values (plus `KEY_SECRET`) in `cloudflare-worker/.dev.vars` and run `npm run dev`, which serves on `:8787`. `npm run logs` tails the deployed Worker.
 
 Worker routes:
 
@@ -204,7 +186,7 @@ curl https://<your-worker>.workers.dev/v1/chat/completions \
 
 ```python
 from openai import OpenAI
-client = OpenAI(base_url="http://localhost:4000/v1", api_key="<master key>")
+client = OpenAI(base_url="https://<your-worker>.workers.dev/v1", api_key="<your key>")
 client.chat.completions.create(model="auto-chat", messages=[{"role": "user", "content": "Hello"}])
 ```
 
@@ -214,11 +196,7 @@ In any app with an "OpenAI Compatible" provider setting, use the proxy URL as th
 
 | File | Purpose |
 |---|---|
-| `config.yaml` | LiteLLM models and fallback chains |
-| `smart_router.py` | Provider priority, size routing, credit tracking, credit-limit error |
-| `request_logger.py` | One log line per attempt |
-| `log_store.py` | Log storage (SQLite) and the `/logs` and `/dashboard` routes for Docker |
-| `pages/` | Logs page, overview page (`/admin` on the Worker, `/dashboard` on Docker), shared `friendly.js` and `nav.js` (navigation, logo, icons) |
+| `pages/` | Logs page, admin overview page (`/admin`), shared `friendly.js` and `nav.js` (navigation, logo, icons), provider logos |
 | `cloudflare-worker/src/index.js` | Worker: routing, fallback, logs |
 | `cloudflare-worker/src/accounts.js` | Sign-up, log-in, sessions, API keys, usage |
 | `cloudflare-worker/src/limits.js` | Per-user and per-key limits: tokens per day, requests per minute |
@@ -228,6 +206,6 @@ In any app with an "OpenAI Compatible" provider setting, use the proxy URL as th
 
 ## Security
 
-- Keys live only in `.env` and `.dev.vars` (both git-ignored) and in Worker secrets.
+- Keys live only in Worker secrets and, for local testing, in `cloudflare-worker/.dev.vars` (git-ignored). Keep a copy of `KEY_SECRET`: without it the shared provider keys can't be decrypted.
 - A deployed Worker is reachable by anyone who has the URL, so use a long random master key, for example from `openssl rand -hex 24`.
-- Free tiers change their models and limits often. If a provider starts returning 404 for its model, update the model name in `config.yaml` and `cloudflare-worker/src/index.js`.
+- Free tiers change their models and limits often. If a provider starts returning 404 for its model, update the model name in `cloudflare-worker/src/index.js`.

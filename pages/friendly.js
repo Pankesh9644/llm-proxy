@@ -1,7 +1,7 @@
 // Plain-English wording for proxy log lines, shared by /logs and /dashboard.
-// Served at /logs/friendly.js by both the Docker proxy and the Cloudflare Worker.
-const NAMES = { gemini: "Gemini", groq: "Groq", "groq-chat": "Groq", openrouter: "OpenRouter", "openrouter-chat": "OpenRouter",
-  ollama: "Ollama Cloud", workersai: "Workers AI", "workers-ai-chat": "Workers AI", embed: "Embeddings", auto: "Auto", "auto-chat": "Auto" };
+// Served at /logs/friendly.js by the Worker.
+const NAMES = { gemini: "Gemini", groq: "Groq", openrouter: "OpenRouter",
+  ollama: "Ollama Cloud", workersai: "Workers AI", embed: "Embeddings", auto: "Auto", "auto-chat": "Auto" };
 // "gemini#12" = shared key 12 of Gemini (Cloudflare Worker key pool).
 const nice = (p) => {
   const [name, id] = String(p || "").split("#");
@@ -12,7 +12,7 @@ const ICON = { OK: "✓", FAIL: "✗", SKIP: "↷", OUT: "⏸", BACK: "↺", LIM
 
 function errorText(msg) {
   const status = (msg.match(/status=(\d{3})/) || msg.match(/"code":\s*(\d{3})/) || [])[1];
-  const raw = (msg.match(/"message":\s*"((?:[^"\\]|\\.)*)/) || [])[1] || (msg.split("error=")[1] || "").replace(/^litellm\.\w+:\s*(\w+:\s*)?\w+Exception\s*-\s*/, "");
+  const raw = (msg.match(/"message":\s*"((?:[^"\\]|\\.)*)/) || [])[1] || (msg.split("error=")[1] || "");
   const detail = raw.replace(/\\"/g, '"').replace(/\s*\(ref: [^)]*\)?/, "").replace(/\s+/g, " ").trim();
   const t = msg.toLowerCase();
   let why = "error";

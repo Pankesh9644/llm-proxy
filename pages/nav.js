@@ -1,6 +1,6 @@
-// Navigation bar shared by every page (served at /logs/nav.js by the Docker proxy and the Worker).
+// Navigation bar shared by every page (served at /logs/nav.js).
 // Usage: <nav id="nav" data-current="logs"></nav> then renderNav().
-// The Worker answers /api/session (who is logged in); the Docker proxy has no accounts and answers 404.
+// /api/session says who is logged in.
 (function () {
   // ---- Logo: an octopus whose tentacles are circuit traces (octopus + AI). Original artwork. ----
   let logoCount = 0;
@@ -136,8 +136,8 @@
     brand.className = "brand"; brand.href = "/"; brand.innerHTML = window.logoSVG(26); brand.append("LLM proxy");
     const items = [brand];
     if (!session) {
-      // Docker proxy: no accounts, just the two admin pages.
-      items.push(link("/logs", "Logs", current, "logs"), link("/dashboard", "Dashboard", current, "admin"));
+      // Session check failed (network error): show the public page only.
+      items.push(link("/logs", "Logs", current, "logs"));
       nav.replaceChildren(...items);
       return null;
     }
