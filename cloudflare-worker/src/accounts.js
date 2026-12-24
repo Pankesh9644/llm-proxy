@@ -19,6 +19,7 @@ const COOKIE = "llm_sid";
 export const KEY_PREFIX = "sk-llm-";
 const AUTH_WINDOW_MS = 15 * 60 * 1000;
 const AUTH_MAX_ATTEMPTS = 20;
+const EXISTS_MAX = 5; // "this email already has an account" answers per IP per 15 minutes (stops checking lists of emails)
 const KEY_FAIL_MAX = 20; // different wrong keys per IP per 15 minutes before key checks from that IP are refused
 const TURNSTILE_VERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
 const KEY_CACHE_MS = 60_000; // a revoked key can keep working for up to this long on a warm instance
@@ -256,8 +257,14 @@ export async function handleAccount(request, env, path) {
       if (env.TURNSTILE_SECRET && !(await turnstilePassed(env, body.turnstile, ip))) {
         return fail(403, "The \"I'm human\" check didn't pass. Complete it and try again.");
       }
+      // Without email verification, sign-up has to say when an email is taken; that answer is limited per IP
+      // so nobody can test a list of addresses (log-in gives the same answer for a wrong email and password).
+      if (await tooManyAttempts(db, `exists:${ip}`, EXISTS_MAX)) return fail(429, "Too many attempts. Wait 15 minutes and try again.");
       const exists = await db.prepare("SELECT id FROM users WHERE email = ?").bind(email).first();
-      if (exists) return fail(409, "An account with this email already exists. Log in instead.");
+      if (exists) {
+        await recordAttempt(db, `exists:${ip}`);
+        return fail(409, "An account with this email already exists. Log in instead.");
+      }
       const signupIp = await ipHash(env, ip);
       const perDay = signupsPerIpDay(env);
       if (perDay > 0) {
