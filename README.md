@@ -1,6 +1,6 @@
 # llm-proxy
 
-An OpenAI-compatible endpoint that sends each request to a free LLM provider and fails over to the next one when a provider is out of quota. Point any OpenAI client at it and you get one URL, one key and four free tiers behind them.
+An OpenAI-compatible endpoint that sends each request to a free LLM provider and fails over to the next one when a provider is out of quota. Point any OpenAI client at it and you get one URL, one key and four free tiers behind them (five on the Cloudflare Worker).
 
 | Order | Provider | Model |
 |---|---|---|
@@ -8,6 +8,7 @@ An OpenAI-compatible endpoint that sends each request to a free LLM provider and
 | 2 | Groq | `qwen/qwen3.8-27b` |
 | 3 | OpenRouter | `liquid/lfm-3-1.7b:free` |
 | 4 | Ollama Cloud | `gpt-oss:20b` |
+| 5 | Cloudflare Workers AI (Worker only) | `@cf/google/gemma-4-26b-a4b-it` |
 
 Embeddings use Gemini's `gemini-embedding-2` (1536 dimensions by default).
 
@@ -87,6 +88,7 @@ Users can add their own provider API keys at `/providers`. Every key in the pool
 | `groq-chat` | Groq first, then the others |
 | `openrouter-chat` | OpenRouter first, then the others |
 | `ollama` | Ollama first, then the others |
+| `workers-ai-chat` | Workers AI first, then the others (Worker only) |
 | `embed` | Embeddings (`/v1/embeddings`) |
 
 ## Get the free API keys
@@ -134,6 +136,10 @@ This proxy only uses OpenRouter's free models (names ending in `:free`), so the 
 3. Create a new API key, give it a name and copy it.
 
 Ollama Cloud has a free plan with usage limits on cloud models.
+
+### Cloudflare Workers AI (Worker only)
+
+No key needed. The Worker calls Cloudflare's own GPUs through the `[ai]` binding in `wrangler.toml`, billed to the same Cloudflare account. The free allowance is 10,000 neurons a day (resets at 00:00 UTC); the model is a light one, so that's roughly a few hundred short chats. When it runs out, Workers AI is skipped until the next day, just like a provider at its daily limit. Thinking is off unless the client asks for reasoning (`reasoning_effort` / `thinking`). The Docker proxy doesn't have it, because it would need a Cloudflare API token.
 
 ## Run locally with Docker
 

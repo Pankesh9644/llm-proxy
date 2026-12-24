@@ -8,7 +8,7 @@ import { checkLimits, tickStatements, defaultLimits, parseLimit, isAdminEmail } 
 import { loadPool, poolStatements, handlePoolApi, adminPool, adminSetPaused } from "./pool.js";
 
 // OpenAI-compatible LLM proxy on Cloudflare Workers (free plan).
-// One URL for Hermes; each request tries Gemini -> Groq -> OpenRouter -> Ollama Cloud and returns the first
+// One URL for Hermes; each request tries Gemini -> Groq -> OpenRouter -> Ollama Cloud -> Workers AI and returns the first
 // provider that answers. Keys are Worker secrets (wrangler secret put), never in this file.
 // One log line per attempt: watch live with `npx wrangler tail`.
 // Users sign up at / and create their own keys (sk-llm-...); the master key keeps working for the owner.
@@ -35,11 +35,18 @@ const PROVIDERS = {
     model: "gpt-oss:20b",
     extra: { reasoning_effort: "low" },
   },
+  // Cloudflare Workers AI: runs on Cloudflare's GPUs through the Worker's AI binding (wrangler.toml [ai]), no key.
+  // Free allowance: 10,000 neurons a day per account. Thinking is off unless the client asks for reasoning.
+  workersai: {
+    binding: "AI",
+    model: "@cf/google/gemma-4-26b-a4b-it",
+    extra: { chat_template_kwargs: { enable_thinking: false } },
+  },
 };
 
 // Largest request (input + requested output tokens) each provider's model accepts.
 // Groq: its free tier allows 8,000 tokens per minute, so one request can't be bigger than that.
-const CONTEXT_TOKENS = { gemini: 1_000_000, groq: 8_000, openrouter: 262_144, ollama: 131_072 };
+const CONTEXT_TOKENS = { gemini: 1_000_000, groq: 8_000, openrouter: 262_144, ollama: 131_072, workersai: 256_000 };
 
 // ---- Request cleaning ---------------------------------------------------------------------
 // Only fields each provider accepts are forwarded (an unknown field is a 400 on Gemini, e.g.
@@ -55,6 +62,7 @@ const PROVIDER_FIELDS = {
   groq: OPENAI_FIELDS.filter((f) => f !== "reasoning_effort"), // qwen on Groq only takes "none"/"default"
   openrouter: OPENAI_FIELDS,
   ollama: OPENAI_FIELDS,
+  workersai: OPENAI_FIELDS.filter((f) => f !== "reasoning_effort"), // reasoning is switched with chat_template_kwargs
 };
 
 // Gemini 3 attaches a thought signature to each tool call and needs it back on the next turn;
@@ -83,6 +91,7 @@ function requestFor(name, body, model, extra) {
   for (const f of allowed) if (body[f] !== undefined) out[f] = body[f];
   const effort = body.reasoning_effort ?? effortFromThinking(body.thinking);
   if (effort && allowed.includes("reasoning_effort")) out.reasoning_effort = effort;
+  if (name === "workersai" && effort && effort !== "none") out.chat_template_kwargs = { enable_thinking: true };
   if (out.max_tokens != null && out.max_completion_tokens != null) delete out.max_completion_tokens;
   out.model = model;
   out.messages = (body.messages || []).map((m) => {
@@ -112,12 +121,12 @@ const EMBED = {
 };
 
 // Default order. The provider picked as the model is tried first, then the rest in this order.
-const DEFAULT_ORDER = ["gemini", "groq", "openrouter", "ollama"];
+const DEFAULT_ORDER = ["gemini", "groq", "openrouter", "ollama", "workersai"];
 const CHAINS = Object.fromEntries(DEFAULT_ORDER.map((first) => [first, [first, ...DEFAULT_ORDER.filter((p) => p !== first)]]));
 
 // Model names clients pick -> provider id. Names ending in "-chat" are tagged as chat models by Hermes.
 // The names used before 2026-12-24 (auto, groq, openrouter) still work but are not listed.
-const MODEL_NAMES = { "auto-chat": "auto", gemini: "gemini", "groq-chat": "groq", "openrouter-chat": "openrouter", ollama: "ollama" };
+const MODEL_NAMES = { "auto-chat": "auto", gemini: "gemini", "groq-chat": "groq", "openrouter-chat": "openrouter", ollama: "ollama", "workers-ai-chat": "workersai" };
 const OLD_NAMES = { auto: "auto", groq: "groq", openrouter: "openrouter" };
 
 // Smart routing for model "auto": the provider order depends on the request's input size.
@@ -125,9 +134,9 @@ const OLD_NAMES = { auto: "auto", groq: "groq", openrouter: "openrouter" };
 const SMALL_MAX_TOKENS = 1_000;
 const MEDIUM_MAX_TOKENS = 6_000;
 const TIERS = {
-  small: ["groq", "gemini", "openrouter", "ollama"],
-  medium: ["gemini", "groq", "openrouter", "ollama"],
-  large: ["gemini", "ollama", "openrouter"],
+  small: ["groq", "gemini", "openrouter", "ollama", "workersai"],
+  medium: ["gemini", "groq", "openrouter", "ollama", "workersai"],
+  large: ["gemini", "ollama", "openrouter", "workersai"],
 };
 
 // Rough input size: ~4 characters per token over the message text and tool definitions.
@@ -221,6 +230,7 @@ const ROTATE = new Map(); // provider -> counter, to spread requests over its ke
 function slotsFor(name, env, pool) {
   const p = PROVIDERS[name] || { key: EMBED.key };
   const slots = [];
+  if (p.binding) return env[p.binding] ? [{ id: name, secret: null, poolId: null }] : []; // Workers AI: the binding, no keys
   if (env[p.key]) slots.push({ id: name, secret: env[p.key], poolId: null });
   for (const k of pool.get(name) || []) slots.push({ id: `${name}#${k.id}`, secret: k.secret, poolId: k.id });
   return slots;
@@ -398,6 +408,63 @@ function loggedStream(body, onDone) {
   );
 }
 
+// ---- Workers AI ------------------------------------------------------------------------------
+// Calls the AI binding and returns a Response like the HTTP providers', so the same fallback code handles it.
+// Errors become HTTP statuses: the daily free allowance (4006) -> 429 "daily", busy -> 503, bad input (5xxx) -> 400.
+async function runWorkersAI(ai, payload, signal) {
+  const { model, ...input } = payload;
+  const aborted = new Promise((_, reject) =>
+    signal.addEventListener("abort", () => reject(Object.assign(new Error("timed out"), { name: "AbortError" }))));
+  let out;
+  try {
+    out = await Promise.race([ai.run(model, input), aborted]);
+  } catch (e) {
+    if (e.name === "AbortError") throw e; // handled as a timeout by the caller
+    const msg = String(e.message || e);
+    const status = /4006|allocation|neurons/i.test(msg) ? 429 : /capacity|overloaded|3040/i.test(msg) ? 503 : /^5\d{3}:/.test(msg) ? 400 : 502;
+    const text = status === 429 ? `${msg} (daily free allowance used up)` : msg;
+    return new Response(JSON.stringify({ error: { message: text } }), { status, headers: { "Content-Type": "application/json" } });
+  }
+  if (out instanceof ReadableStream) return new Response(openAIStream(out, input), { status: 200, headers: { "Content-Type": "text/event-stream" } });
+  if (out?.usage) delete out.usage.neurons;
+  return new Response(JSON.stringify(out), { status: 200, headers: { "Content-Type": "application/json" } });
+}
+
+// Workers AI streams OpenAI-style chunks, but each carries its own running usage and the last line is
+// {"response":"","usage":{...totals}}. Rewritten to plain OpenAI chunks plus one usage chunk at the end.
+function openAIStream(body, input) {
+  const decoder = new TextDecoder(), encoder = new TextEncoder();
+  let buf = "", last = null, usage = null;
+  const send = (controller, obj) => controller.enqueue(encoder.encode(`data: ${JSON.stringify(obj)}\n\n`));
+  return body.pipeThrough(new TransformStream({
+    transform(chunk, controller) {
+      buf += decoder.decode(chunk, { stream: true });
+      const lines = buf.split("\n");
+      buf = lines.pop();
+      for (const line of lines) {
+        if (!line.startsWith("data:")) continue;
+        const data = line.slice(5).trim();
+        if (!data || data === "[DONE]") continue;
+        let obj;
+        try { obj = JSON.parse(data); } catch { continue; }
+        if (!Array.isArray(obj.choices)) { if (obj.usage) usage = obj.usage; continue; } // the closing totals line
+        delete obj.usage; delete obj.p;
+        if (!obj.choices.length) continue;
+        last = obj;
+        send(controller, obj);
+      }
+    },
+    flush(controller) {
+      if (usage && last) {
+        const { prompt_tokens = 0, completion_tokens = 0 } = usage;
+        send(controller, { id: last.id, object: "chat.completion.chunk", created: last.created, model: last.model, choices: [],
+          usage: { prompt_tokens, completion_tokens, total_tokens: prompt_tokens + completion_tokens } });
+      }
+      controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+    },
+  }));
+}
+
 async function chatCompletions(request, env, ctx, who) {
   let body;
   try {
@@ -447,12 +514,14 @@ async function chatCompletions(request, env, ctx, who) {
       const timer = setTimeout(() => controller.abort(), ATTEMPT_TIMEOUT_MS);
       let upstream;
       try {
-        upstream = await fetch(env[`${name.toUpperCase()}_URL`] || p.url, { // *_URL: optional override, for testing
-          method: "POST",
-          headers: { Authorization: `Bearer ${slot.secret}`, "Content-Type": "application/json" },
-          body: JSON.stringify(requestFor(name, body, p.model, p.extra)),
-          signal: controller.signal,
-        });
+        upstream = p.binding
+          ? await runWorkersAI(env[p.binding], requestFor(name, body, p.model, p.extra), controller.signal)
+          : await fetch(env[`${name.toUpperCase()}_URL`] || p.url, { // *_URL: optional override, for testing
+            method: "POST",
+            headers: { Authorization: `Bearer ${slot.secret}`, "Content-Type": "application/json" },
+            body: JSON.stringify(requestFor(name, body, p.model, p.extra)),
+            signal: controller.signal,
+          });
       } catch (e) {
         clearTimeout(timer);
         last = { status: 504, message: `${name}: ${e.name === "AbortError" ? "timed out" : e.message}` };
@@ -565,6 +634,7 @@ async function status(env) {
     const q = QUOTA.get(name) || {};
     providers[name] = {
       model: p.model,
+      ...(p.binding && { built_in: true }), // Workers AI: no key, the Worker's AI binding
       key_set: st.slots.length > 0,
       keys: st.slots.length,
       keys_available: st.free.length,

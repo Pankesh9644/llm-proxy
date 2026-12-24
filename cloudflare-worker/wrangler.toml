@@ -10,6 +10,12 @@ enabled = true   # keeps Worker logs in the Cloudflare dashboard as well as `wra
 binding = "LLM_STATE"
 id = "127a38357a9b43a2a8e9ef6190ffc8ff"
 
+# Cloudflare Workers AI (5th, last-resort provider): models on Cloudflare's GPUs, no API key.
+# Free allowance: 10,000 neurons a day for the account. `wrangler dev` calls the real service too.
+[ai]
+binding = "AI"
+remote = true
+
 # Request log shown at /logs (one row per log line, kept 3 days).
 [[d1_databases]]
 binding = "LOGS_DB"

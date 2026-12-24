@@ -1,7 +1,7 @@
 // Plain-English wording for proxy log lines, shared by /logs and /dashboard.
 // Served at /logs/friendly.js by both the Docker proxy and the Cloudflare Worker.
 const NAMES = { gemini: "Gemini", groq: "Groq", "groq-chat": "Groq", openrouter: "OpenRouter", "openrouter-chat": "OpenRouter",
-  ollama: "Ollama Cloud", embed: "Embeddings", auto: "Auto", "auto-chat": "Auto" };
+  ollama: "Ollama Cloud", workersai: "Workers AI", "workers-ai-chat": "Workers AI", embed: "Embeddings", auto: "Auto", "auto-chat": "Auto" };
 // "gemini#12" = shared key 12 of Gemini (Cloudflare Worker key pool).
 const nice = (p) => {
   const [name, id] = String(p || "").split("#");
@@ -38,7 +38,7 @@ function friendly(r) {
 function describe(r) {
   const m = r.message || "";
   const f = (re) => (m.match(re) || [])[1];
-  const group = f(/group=(\S+)/), model = (f(/model=(\S+)/) || "").replace(/^[a-z]+\//, "");
+  const group = f(/group=(\S+)/), model = (f(/model=(\S+)/) || "").replace(/^[a-z]+\//, "").replace(/^@cf\/[^/]+\//, "");
   const secs = f(/\s([\d.]+)s(?:\s|$)/);
   switch (r.level) {
     case "OK": {
