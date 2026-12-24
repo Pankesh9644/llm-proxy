@@ -25,6 +25,8 @@
   .spacer { flex: 1; }
   .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); margin-right: 6px; vertical-align: 1px; }
   .paused .dot { background: var(--muted); }
+  .topnav { padding: 8px 14px; background: var(--bar); border-bottom: 1px solid var(--line); font-family: system-ui, sans-serif; }
+  .topnav a.btn.primary { color: #10203a; }
   #term { flex: 1; overflow: auto; padding: 10px 14px 24px; white-space: pre-wrap; word-break: break-word; }
   .ln { display: block; }
   .ts { color: var(--muted); }
@@ -33,9 +35,9 @@
 </style>
 </head>
 <body>
+<nav id="nav" data-current="logs" class="topnav"></nav>
 <div class="bar">
-  <span class="title">llm-proxy</span><span class="muted" id="where"></span>
-  <a href="/dashboard">Dashboard →</a>
+  <span class="title">Live logs</span><span class="muted" id="where"></span>
   <span class="spacer"></span>
   <input type="search" id="q" placeholder="filter (e.g. failed, groq, credits)">
   <button id="raw" title="Switch between plain-English and the original log lines">Raw lines</button>
@@ -45,6 +47,7 @@
 </div>
 <div id="term" aria-live="polite"></div>
 <button id="jump">↓ new lines</button>
+<script src="/logs/nav.js"></script>
 <script src="/logs/friendly.js"></script>
 <script>
 const $ = (id) => document.getElementById(id);
@@ -147,6 +150,9 @@ term.addEventListener("scroll", () => { if (atBottom()) $("jump").style.display 
 fetch("/logs/api/status", { credentials: "same-origin" }).then((r) => r.json()).then((s) => {
   if (s.proxy) { $("where").textContent = "· " + s.proxy; document.title = "logs · " + s.proxy; }
 }).catch(() => {});
+renderNav().then((session) => {
+  if (session && !session.logged_in) $("where").textContent += " · public view: who sent each request is hidden";
+});
 poll();
 setInterval(poll, 2000);
 </script>

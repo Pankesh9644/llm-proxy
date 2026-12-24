@@ -1,8 +1,9 @@
 import LOGS_HTML from "../../pages/logs.html"; // pages shared with the local Docker proxy
 import DASHBOARD_HTML from "../../pages/dashboard.html";
 import FRIENDLY_JS from "../../pages/friendly.js"; // imported as text (see wrangler.toml)
+import NAV_JS from "../../pages/nav.js";
 import APP_HTML from "./app.html"; // sign-up / log-in / API keys / usage page for users
-import { handleAccount, lookupKey, usageStatements, adminUsers, setUserDisabled, sameSite } from "./accounts.js";
+import { handleAccount, lookupKey, usageStatements, adminUsers, setUserDisabled, sameSite, sessionUser } from "./accounts.js";
 
 // OpenAI-compatible LLM proxy on Cloudflare Workers (free plan).
 // One URL for Hermes; each request tries Gemini -> Groq -> OpenRouter -> Ollama Cloud and returns the first
@@ -519,7 +520,7 @@ async function status(env) {
   return json(200, { proxy: "Cloudflare Worker", providers, default_order: DEFAULT_ORDER, auto_tiers: TIERS, embeddings: { model: EMBED.model, dimensions: EMBED.dimensions } });
 }
 
-// ---- /logs page (browser login: any username, password = MASTER_KEY) -------------------------
+// ---- Master key check for admin pages (browser Basic login: any username, password = MASTER_KEY) --
 function sameSecret(given, expected) {
   if (!expected || given.length !== expected.length) return false;
   let diff = 0;
@@ -539,33 +540,85 @@ function logsAuthorized(request, env) {
   }
 }
 
-async function handleLogs(request, env, url) {
-  if (!logsAuthorized(request, env)) {
-    return new Response("Log in with any username and your proxy master key as the password.", {
-      status: 401,
-      headers: { "WWW-Authenticate": 'Basic realm="llm-proxy logs", charset="UTF-8"', "Content-Type": "text/plain" },
-    });
+// ---- Who is looking ---------------------------------------------------------------------------
+// admin = the master key (browser Basic login or Bearer) or a logged-in user whose email is in the
+// ADMIN_EMAILS secret (comma-separated). Everyone else sees public pages only.
+async function viewer(request, env) {
+  const user = env.LOGS_DB ? await sessionUser(request, env.LOGS_DB) : null;
+  const admins = String(env.ADMIN_EMAILS || "").toLowerCase().split(",").map((e) => e.trim()).filter(Boolean);
+  const admin = logsAuthorized(request, env) || Boolean(user && admins.includes(user.email.toLowerCase()));
+  return { user, admin };
+}
+
+const NO_STORE = { "Cache-Control": "no-store" };
+const page = (body, status = 200, headers = {}) => new Response(body, { status, headers: { "Content-Type": "text/html; charset=utf-8", ...NO_STORE, ...headers } });
+const redirect = (to) => new Response(null, { status: 302, headers: { Location: to, ...NO_STORE } });
+const script = (body) => new Response(body, { headers: { "Content-Type": "text/javascript; charset=utf-8", ...NO_STORE } });
+
+function nextPath(url) {
+  const n = url.searchParams.get("next") || "";
+  return /^\/(?!\/)[\w\-\/]*$/.test(n) ? n : "/dashboard"; // same-site paths only (no open redirect)
+}
+
+function simplePage(title, html) {
+  return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title>
+<style>body{margin:0;font:15px/1.5 system-ui,sans-serif;background:#f7f7f5;color:#1d1d1b}@media(prefers-color-scheme:dark){body{background:#141413;color:#ecece8}a{color:#8fb2ee}}
+.topnav{padding:10px 24px;border-bottom:1px solid rgba(127,127,127,.25)}main{max-width:560px;margin:64px auto;padding:0 24px}h1{font-size:20px}</style></head>
+<body><nav id="nav" class="topnav" data-current="admin"></nav><main><h1>${title}</h1>${html}</main><script src="/logs/nav.js"></script><script>renderNav()</script></body></html>`;
+}
+
+// Pages. Returns null for paths that aren't pages.
+async function handlePage(request, env, url, path) {
+  if (path === "/logs") return page(LOGS_HTML); // public
+  const v = await viewer(request, env);
+  if (path === "" || path === "/") return redirect(v.user ? "/dashboard" : "/login");
+  if (path === "/app") return redirect("/dashboard"); // old address
+  if (path === "/login" || path === "/signup") return v.user ? redirect(nextPath(url)) : page(APP_HTML);
+  if (path === "/dashboard" || path === "/keys") return v.user ? page(APP_HTML) : redirect(`/login?next=${path}`);
+  if (path === "/admin") {
+    if (v.admin) return page(DASHBOARD_HTML);
+    if (v.user) return page(simplePage("Admins only", `<p>You're logged in as ${v.user.email.replace(/[<>&"]/g, "")}, which isn't an admin account.</p><p><a href="/dashboard">Back to your dashboard</a></p>`), 403);
+    // Not logged in: the browser asks for the master key (any username); cancelling shows this page.
+    return page(simplePage("Admin sign-in", `<p>Enter any username and the proxy's master key as the password, or <a href="/login?next=/admin">log in</a> with an admin account.</p><p><a href="/admin">Try again</a></p>`), 401,
+      { "WWW-Authenticate": 'Basic realm="llm-proxy admin", charset="UTF-8"' });
   }
-  const path = url.pathname.replace(/\/+$/, "");
-  const noStore = { "Cache-Control": "no-store" };
-  if (path === "/logs" || path === "/dashboard") {
-    const html = path === "/logs" ? LOGS_HTML : DASHBOARD_HTML;
-    return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8", ...noStore } });
-  }
-  if (path === "/logs/friendly.js") {
-    return new Response(FRIENDLY_JS, { headers: { "Content-Type": "text/javascript; charset=utf-8", ...noStore } });
+  return null;
+}
+
+// What the public (and non-admin users) may see of a log line: no emails, keys or account ids.
+const scrub = (text) => String(text || "")
+  .replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g, "[email]")
+  .replace(/\bsk-[\w-]{6,}/g, "sk-…")
+  .replace(/\borg_[a-z0-9]+/gi, "org_…");
+
+async function handleLogsApi(request, env, url, path) {
+  if (path === "/logs/friendly.js") return script(FRIENDLY_JS);
+  if (path === "/logs/nav.js") return script(NAV_JS);
+  if (path === "/logs/api/status") {
+    const res = await status(env);
+    return new Response(res.body, { status: res.status, headers: { "Content-Type": "application/json", ...NO_STORE } });
   }
   if (!env.LOGS_DB) return json(503, { error: { message: "LOGS_DB is not bound" } });
+  const v = await viewer(request, env);
+
   if (path === "/logs/api/rows") {
+    // Public. Admins see who each request was for; a logged-in user sees "you" on their own; others see nobody.
     const after = Number(url.searchParams.get("after") || 0);
     const limit = Math.min(500, Number(url.searchParams.get("limit") || 300));
     const { results } = await env.LOGS_DB.prepare(
-      `SELECT l.id, l.ts, l.level, l.provider, l.model, l.seconds, l.tokens_in, l.tokens_out, l.message,
-              CASE WHEN l.user_id = 0 THEN 'owner' ELSE u.email END AS user
+      `SELECT l.id, l.ts, l.level, l.provider, l.model, l.seconds, l.tokens_in, l.tokens_out, l.message, l.user_id,
+              CASE WHEN l.user_id = 0 THEN 'owner' ELSE u.email END AS email
          FROM logs l LEFT JOIN users u ON u.id = l.user_id WHERE l.id > ? ORDER BY l.id DESC LIMIT ?`,
     ).bind(after, limit).all();
-    return json(200, { rows: results }, noStore);
+    const rows = results.map(({ user_id, email, ...r }) => {
+      if (v.admin) return { ...r, user: email };
+      return { ...r, message: scrub(r.message), user: v.user && user_id === v.user.id ? "you" : null };
+    });
+    return json(200, { rows }, NO_STORE);
   }
+
+  if (!v.admin) return json(v.user ? 403 : 401, { error: "Admins only" }, NO_STORE);
+
   if (path === "/logs/api/summary") {
     const { results } = await env.LOGS_DB.prepare(
       `SELECT provider,
@@ -575,7 +628,7 @@ async function handleLogs(request, env, url) {
          FROM logs WHERE ts > ? AND level IN ('OK', 'FAIL') AND provider IS NOT NULL
         GROUP BY provider ORDER BY ok DESC`,
     ).bind(Date.now() - 24 * 3600 * 1000).all();
-    return json(200, { rows: results }, noStore);
+    return json(200, { rows: results }, NO_STORE);
   }
   if (path === "/logs/api/hourly") {
     // Hours start on the viewer's local clock (offset = their UTC offset in minutes).
@@ -587,19 +640,15 @@ async function handleLogs(request, env, url) {
          FROM logs WHERE ts > ?2 AND level IN ('OK', 'FAIL')
         GROUP BY hour ORDER BY hour`,
     ).bind(Math.trunc(off), Date.now() - 24 * 3600 * 1000).all();
-    return json(200, { rows: results }, noStore);
+    return json(200, { rows: results }, NO_STORE);
   }
-  if (path === "/logs/api/users" && request.method === "GET") return json(200, await adminUsers(env.LOGS_DB), noStore);
+  if (path === "/logs/api/users" && request.method === "GET") return json(200, await adminUsers(env.LOGS_DB), NO_STORE);
   const toggle = path.match(/^\/logs\/api\/users\/(\d+)$/);
   if (toggle && request.method === "POST") {
     if (!sameSite(request)) return json(403, { error: "Cross-site request refused" });
     const body = await request.json().catch(() => ({}));
     const found = await setUserDisabled(env.LOGS_DB, Number(toggle[1]), Boolean(body.disabled));
-    return found ? json(200, { ok: true }, noStore) : json(404, { error: "User not found" });
-  }
-  if (path === "/logs/api/status") {
-    const res = await status(env);
-    return new Response(res.body, { status: res.status, headers: { "Content-Type": "application/json", ...noStore } });
+    return found ? json(200, { ok: true }, NO_STORE) : json(404, { error: "User not found" });
   }
   return openaiError(404, `No route for ${path}`, "invalid_request_error");
 }
@@ -608,14 +657,21 @@ export default {
   async fetch(request, env, ctx) {
     const path = new URL(request.url).pathname.replace(/\/+$/, "");
     if (path === "/health") return json(200, { status: "ok" });
-    if (path === "/logs" || path === "/dashboard" || path.startsWith("/logs/")) return handleLogs(request, env, new URL(request.url));
-    if (request.method === "GET" && (path === "/" || path === "" || path === "/app")) {
-      return new Response(APP_HTML, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
+    const url = new URL(request.url);
+    if (request.method === "GET") {
+      const res = await handlePage(request, env, url, path);
+      if (res) return res;
+    }
+    if (path.startsWith("/logs/")) return handleLogsApi(request, env, url, path);
+    if (path === "/api/session") {
+      // Who is logged in, for the navigation bar.
+      const v = await viewer(request, env);
+      return json(200, { logged_in: Boolean(v.user), email: v.user?.email ?? null, name: v.user?.name ?? null, admin: v.admin }, NO_STORE);
     }
     if (path.startsWith("/auth/") || path.startsWith("/api/")) return handleAccount(request, env, path);
 
     const who = await authenticate(request, env, ctx);
-    if (!who) return openaiError(401, "Invalid or missing API key. Create one at " + new URL(request.url).origin + "/", "authentication_error");
+    if (!who) return openaiError(401, "Invalid or missing API key. Log in and create your own key at " + new URL(request.url).origin + "/keys", "authentication_error");
 
     if (request.method === "GET" && path === "/status") return status(env);
     if (request.method === "POST" && (path === "/v1/embeddings" || path === "/embeddings")) {

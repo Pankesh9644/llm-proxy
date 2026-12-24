@@ -19,6 +19,7 @@
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  .topnav { padding: 10px 24px; background: var(--panel); border-bottom: 1px solid var(--line); }
   header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 12px; padding: 20px 24px 8px; }
   h1 { font-size: 18px; margin: 0; font-weight: 600; }
   .sub { color: var(--muted); font-size: 13px; }
@@ -77,9 +78,9 @@
 </style>
 </head>
 <body>
+<nav id="nav" data-current="admin" class="topnav"></nav>
 <header>
-  <h1>LLM proxy dashboard</h1><span class="sub" id="where"></span><span class="sub" id="sub">loading…</span>
-  <a class="right" href="/logs">Live logs →</a>
+  <h1>Proxy overview</h1><span class="sub" id="where"></span><span class="sub" id="sub">loading…</span>
 </header>
 <main>
   <div class="tiles" id="tiles"></div>
@@ -128,6 +129,7 @@
     <table><thead><tr><th>Time</th><th>Event</th><th>Provider</th><th>What happened</th></tr></thead><tbody id="problems"></tbody></table>
   </section>
 </main>
+<script src="/logs/nav.js"></script>
 <script src="/logs/friendly.js"></script>
 <script>
 const $ = (id) => document.getElementById(id);
@@ -348,6 +350,7 @@ async function load() {
 }
 window.addEventListener("resize", () => chart(lastHours));
 $("user-q").addEventListener("input", () => usersData && users(usersData));
+renderNav();
 load();
 setInterval(load, 15000);
 </script>

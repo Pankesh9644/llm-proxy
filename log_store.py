@@ -197,14 +197,17 @@ def register_routes() -> None:
 
         return handler
 
-    async def script(request: Request):
-        if (denied := guard(request)) is not None:
-            return denied
-        try:
-            with open(os.path.join(PAGES_DIR, "friendly.js"), encoding="utf-8") as f:
-                return Response(f.read(), media_type="text/javascript", headers=no_store)
-        except OSError:
-            return PlainTextResponse("friendly.js is missing: mount the pages folder (see run.sh).", status_code=500)
+    def script(name: str):
+        async def handler(request: Request):
+            if (denied := guard(request)) is not None:
+                return denied
+            try:
+                with open(os.path.join(PAGES_DIR, name), encoding="utf-8") as f:
+                    return Response(f.read(), media_type="text/javascript", headers=no_store)
+            except OSError:
+                return PlainTextResponse(f"{name} is missing: mount the pages folder (see run.sh).", status_code=500)
+
+        return handler
 
     async def rows(request: Request, after: int = 0, limit: int = 300):
         if (denied := guard(request)) is not None:
@@ -230,7 +233,8 @@ def register_routes() -> None:
     routes = (
         ("/logs", page("logs.html")),
         ("/dashboard", page("dashboard.html")),
-        ("/logs/friendly.js", script),
+        ("/logs/friendly.js", script("friendly.js")),
+        ("/logs/nav.js", script("nav.js")),
         ("/logs/api/rows", rows),
         ("/logs/api/summary", summary),
         ("/logs/api/hourly", hourly),

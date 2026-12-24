@@ -26,11 +26,29 @@ The same proxy comes in two forms:
 - **Request cleanup for Gemini.** Fields Gemini rejects (for example `thinking`, `seed`, penalties) are dropped or translated. Tool calls get the thought signature Gemini 3 requires, which LangChain clients drop.
 - **Logs and dashboard.** `/logs` is a live, terminal-style log written in plain English ("Answered by Gemini · 1.3s · 9,038 tokens", "OpenRouter paused for 60 min: daily limit reached"), with a switch to the raw lines. `/dashboard` shows totals for the last 24 hours, requests per hour, provider status, routing order and recent problems.
 
+## Pages and access (Cloudflare Worker)
+
+| Route | Not logged in | Logged in |
+|---|---|---|
+| `/` | goes to `/login` | goes to `/dashboard` |
+| `/login`, `/signup` | log-in / sign-up form | goes to `/dashboard` (or `?next=`) |
+| `/dashboard` | goes to `/login` | your usage: per day, per provider, per key |
+| `/keys` | goes to `/login` | create and revoke keys, how-to-use |
+| `/logs` | public live log; who sent each request is hidden | your own requests marked "for you" (admins see emails) |
+| `/admin` | asks for the master key | admins only (see below); others get 403 |
+| `/v1/*` | needs a key | needs a key: your own, or the master key |
+
+**Admins** are whoever logs in to `/admin` with the master key (any username), plus users whose email is listed in the `ADMIN_EMAILS` secret:
+
+```sh
+npx wrangler secret put ADMIN_EMAILS   # e.g. you@example.com,teammate@example.com
+```
+
 ## User accounts (Cloudflare Worker)
 
 - **Sign up and keys.** Users open the Worker's home page (`/`), create an account with email and password, and create API keys (`sk-llm-…`). A key is shown once; only its SHA-256 is stored. Users can revoke keys.
 - **Usage.** Each user sees their tokens and answered requests per day (last 30 days), per key and per provider.
-- **Admin.** `/dashboard` (master key) lists every user with tokens today, last 7 and 30 days and all time, keys and last use, and can disable or re-enable a user. `/logs` shows who each request was for.
+- **Admin.** `/admin` lists every user with tokens today, last 7 and 30 days and all time, keys and last use, and can disable or re-enable a user. `/logs` shows who each request was for.
 - **Master key.** Still works on `/v1/*`; its usage appears as "Owner (master key)".
 - **Security.** Passwords are hashed with PBKDF2-SHA256 (100,000 iterations). Session cookies are `HttpOnly`, `Secure`, `SameSite=Lax`. State-changing calls must be JSON from the site's own origin. Sign-ups and failed log-ins are limited to 20 per IP per 15 minutes. A revoked key or disabled user stops working at once on the instance that handled it, and within a minute on others.
 - **Limits.** None per user: everyone shares the providers' free quotas. Usage is counted per UTC day and kept permanently; raw log lines are kept 3 days.
@@ -97,13 +115,13 @@ Worker routes:
 
 | Route | Purpose |
 |---|---|
-| `GET /` | Sign up, log in, API keys and usage for users |
+| `GET /login`, `/signup`, `/dashboard`, `/keys` | Users' pages (see the table above) |
 | `POST /v1/chat/completions` | Chat, with streaming |
 | `POST /v1/embeddings` | Embeddings |
 | `GET /v1/models` | Model list |
 | `GET /status` | Provider availability |
-| `GET /logs` | Live logs, plain English |
-| `GET /dashboard` | Dashboard, including per-user usage (master key) |
+| `GET /logs` | Live logs, plain English (public) |
+| `GET /admin` | Proxy overview and per-user usage (admins) |
 | `GET /health` | Health check, no key needed |
 
 ## Use it from a client
@@ -132,10 +150,10 @@ In any app with an "OpenAI Compatible" provider setting, use the proxy URL as th
 | `smart_router.py` | Provider priority, size routing, credit tracking, credit-limit error |
 | `request_logger.py` | One log line per attempt |
 | `log_store.py` | Log storage (SQLite) and the `/logs` and `/dashboard` routes for Docker |
-| `pages/` | `/logs` and `/dashboard` pages and their shared `friendly.js`, used by both proxies |
+| `pages/` | Logs page, overview page (`/admin` on the Worker, `/dashboard` on Docker), shared `friendly.js` and `nav.js` |
 | `cloudflare-worker/src/index.js` | Worker: routing, fallback, logs |
 | `cloudflare-worker/src/accounts.js` | Sign-up, log-in, sessions, API keys, usage |
-| `cloudflare-worker/src/app.html` | The users' page at `/` |
+| `cloudflare-worker/src/app.html` | Users' pages: log in / sign up, dashboard, API keys |
 | `cloudflare-worker/migrations/` | D1 tables: logs, users, sessions, keys, daily usage |
 
 ## Security

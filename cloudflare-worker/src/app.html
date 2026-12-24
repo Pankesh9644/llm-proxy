@@ -20,9 +20,11 @@
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
   [hidden] { display: none !important; }
-  header { display: flex; align-items: center; gap: 12px; padding: 16px 24px; border-bottom: 1px solid var(--line); background: var(--panel); }
-  header h1 { font-size: 17px; margin: 0; }
-  header .right { margin-left: auto; display: flex; gap: 10px; align-items: center; color: var(--muted); font-size: 13px; }
+  .topnav { padding: 10px 24px; background: var(--panel); border-bottom: 1px solid var(--line); }
+  .pagehead { display: flex; align-items: baseline; gap: 12px; }
+  .pagehead h1 { font-size: 20px; margin: 0; }
+  a { color: var(--accent); }
+  .callout { border-color: var(--accent); }
   main { max-width: 1040px; margin: 0 auto; padding: 24px; display: grid; gap: 16px; }
   section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; }
   h2 { font-size: 15px; margin: 0 0 4px; }
@@ -36,8 +38,8 @@
   button:disabled { opacity: .6; cursor: default; }
   .auth { max-width: 420px; margin: 48px auto; }
   .tabs { display: flex; gap: 4px; margin-bottom: 8px; }
-  .tabs button { flex: 1; }
-  .tabs button[aria-selected=true] { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+  .tab { flex: 1; text-align: center; font-size: 13px; padding: 7px 14px; border-radius: 7px; border: 1px solid var(--line); color: var(--text); text-decoration: none; }
+  .tab[aria-selected=true] { border-color: var(--accent); color: var(--accent); font-weight: 600; }
   .error { color: var(--fail); background: var(--fail-bg); border-radius: 7px; padding: 8px 10px; font-size: 13px; margin-top: 10px; }
   .note { background: var(--warn-bg); color: var(--text); border-radius: 7px; padding: 10px 12px; font-size: 13px; }
   .row { display: flex; gap: 8px; align-items: flex-end; flex-wrap: wrap; }
@@ -72,19 +74,16 @@
 </style>
 </head>
 <body>
-<header>
-  <h1>Free LLM API</h1>
-  <div class="right" id="who" hidden><span id="email"></span><button id="logout">Log out</button></div>
-</header>
+<nav id="nav" class="topnav"></nav>
 
-<!-- Logged out -->
-<div class="auth" id="auth" hidden>
+<!-- /login and /signup -->
+<div class="auth" id="view-auth" hidden>
   <section>
     <div class="tabs" role="tablist">
-      <button role="tab" id="tab-login" aria-selected="true">Log in</button>
-      <button role="tab" id="tab-signup" aria-selected="false">Create account</button>
+      <a role="tab" class="tab" id="tab-login" href="/login" aria-selected="true">Log in</a>
+      <a role="tab" class="tab" id="tab-signup" href="/signup" aria-selected="false">Create account</a>
     </div>
-    <p class="hint" id="auth-hint">One OpenAI-compatible API key for free models (Gemini, Groq, OpenRouter, Ollama Cloud) with automatic fallback.</p>
+    <p class="hint">One OpenAI-compatible API key for free models (Gemini, Groq, OpenRouter, Ollama Cloud) with automatic fallback.</p>
     <form id="auth-form">
       <div id="name-field" hidden><label for="name">Name (optional)</label><input id="name" autocomplete="name" maxlength="80"></div>
       <label for="em">Email</label><input id="em" type="email" autocomplete="email" required>
@@ -92,15 +91,43 @@
       <div class="error" id="auth-error" hidden></div>
       <p><button class="primary" id="auth-submit" type="submit" style="width:100%">Log in</button></p>
     </form>
+    <p class="hint">Just want to look? <a href="/logs">See the live logs</a> without an account.</p>
     <p class="note">Requests are answered by the free tiers of these providers, which may use prompts to improve their models. Don't send passwords, personal or confidential data.</p>
   </section>
 </div>
 
-<!-- Logged in -->
-<main id="app" hidden>
+<!-- /dashboard -->
+<main id="view-dashboard" hidden>
+  <div class="pagehead"><h1>Dashboard</h1><span class="hint" id="hello"></span></div>
+  <section class="callout" id="no-keys" hidden>
+    <strong>Create your first API key</strong> to start using the models. <a href="/keys">Go to API keys →</a>
+  </section>
   <section>
-    <h2>Your API keys</h2>
-    <p class="hint">Use a key as the Bearer token / API key. Each key is shown once when you create it; we only store a fingerprint of it.</p>
+    <h2>Your usage</h2>
+    <p class="hint">Counted per day (UTC). "Answered" counts successful replies; "provider errors" are attempts that failed and were passed to the next provider.</p>
+    <div class="tiles" id="tiles"></div>
+    <div class="chart-wrap"><svg id="chart" role="img" aria-label="Tokens per day, last 30 days"></svg><div class="tip" id="tip"></div></div>
+    <details><summary>Show as table</summary><table id="days-table"><thead><tr><th>Day</th><th class="num">Answered</th><th class="num">Provider errors</th><th class="num">Tokens in</th><th class="num">Tokens out</th></tr></thead><tbody></tbody></table></details>
+  </section>
+  <div class="grid2">
+    <section>
+      <h2>By provider · last 30 days</h2>
+      <table><thead><tr><th>Provider</th><th class="num">Answered</th><th class="num">Errors</th><th class="num">Tokens</th></tr></thead><tbody id="providers"></tbody></table>
+    </section>
+    <section>
+      <h2>By key · last 30 days</h2>
+      <table><thead><tr><th>Key</th><th class="num">Answered</th><th class="num">Tokens</th></tr></thead><tbody id="by-key"></tbody></table>
+      <p class="hint" style="margin-top:10px"><a href="/keys">Manage keys →</a></p>
+    </section>
+  </div>
+</main>
+
+<!-- /keys -->
+<main id="view-keys" hidden>
+  <div class="pagehead"><h1>API keys</h1></div>
+  <section>
+    <h2>Your keys</h2>
+    <p class="hint">Use a key as the Bearer token / API key. Each key is shown once when you create it; only a fingerprint of it is stored.</p>
     <form class="row" id="key-form">
       <div class="grow"><label for="key-name">Key name</label><input id="key-name" placeholder="e.g. Hermes laptop" maxlength="60"></div>
       <button class="primary" type="submit">Create key</button>
@@ -114,34 +141,20 @@
     <table style="margin-top:12px"><thead><tr><th>Name</th><th>Key</th><th>Created</th><th>Last used</th><th class="num">Tokens (30 days)</th><th></th></tr></thead>
       <tbody id="keys"></tbody></table>
   </section>
-
   <section>
-    <h2>Your usage</h2>
-    <p class="hint">Counted per day (UTC). "Answered" counts successful replies; "provider errors" are attempts that failed and were passed to the next provider.</p>
-    <div class="tiles" id="tiles"></div>
-    <div class="chart-wrap"><svg id="chart" role="img" aria-label="Tokens per day, last 30 days"></svg><div class="tip" id="tip"></div></div>
-    <details><summary>Show as table</summary><table id="days-table"><thead><tr><th>Day</th><th class="num">Answered</th><th class="num">Provider errors</th><th class="num">Tokens in</th><th class="num">Tokens out</th></tr></thead><tbody></tbody></table></details>
+    <h2>How to use</h2>
+    <dl>
+      <dt>Base URL</dt><dd><code id="base-v1"></code> <span class="hint">(apps that add <code>/v1</code> themselves, like Hermes "OpenAI Compatible": <code id="base"></code>)</span></dd>
+      <dt>API key</dt><dd>one of your keys above</dd>
+      <dt>Models</dt><dd class="models"><code>auto-chat</code><code>gemini</code><code>groq-chat</code><code>openrouter-chat</code><code>ollama</code><code>embed</code></dd>
+    </dl>
+    <p class="hint" style="margin-top:10px"><code>auto-chat</code> picks a provider by request size; naming a provider tries it first, then the others.</p>
+    <pre id="curl"></pre>
+    <pre id="py"></pre>
   </section>
-
-  <div class="grid2">
-    <section>
-      <h2>By provider · last 30 days</h2>
-      <table><thead><tr><th>Provider</th><th class="num">Answered</th><th class="num">Errors</th><th class="num">Tokens</th></tr></thead><tbody id="providers"></tbody></table>
-    </section>
-    <section>
-      <h2>How to use</h2>
-      <dl>
-        <dt>Base URL</dt><dd><code id="base-v1"></code> <span class="hint">(apps that add <code>/v1</code> themselves, like Hermes "OpenAI Compatible": <code id="base"></code>)</span></dd>
-        <dt>API key</dt><dd>one of your keys above</dd>
-        <dt>Models</dt><dd class="models"><code>auto-chat</code><code>gemini</code><code>groq-chat</code><code>openrouter-chat</code><code>ollama</code><code>embed</code></dd>
-      </dl>
-      <p class="hint" style="margin-top:10px"><code>auto-chat</code> picks a provider by request size; naming a provider tries it first, then the others.</p>
-      <pre id="curl"></pre>
-      <pre id="py"></pre>
-    </section>
-  </div>
 </main>
 
+<script src="/logs/nav.js"></script>
 <script>
 const $ = (id) => document.getElementById(id);
 const SVG = "http://www.w3.org/2000/svg";
@@ -167,8 +180,20 @@ async function call(method, path, body) {
   return data;
 }
 
+// ---- which page: /login, /signup, /dashboard, /keys (the Worker already redirected by login state) ----
+const PAGE = location.pathname.replace(/\/+$/, "") || "/login";
+const VIEW = PAGE === "/keys" ? "keys" : PAGE === "/dashboard" ? "dashboard" : "auth";
+$("nav").dataset.current = VIEW === "auth" ? "" : VIEW;
+for (const v of ["auth", "dashboard", "keys"]) $("view-" + v).hidden = v !== VIEW;
+document.title = { auth: PAGE === "/signup" ? "Create account" : "Log in", dashboard: "Dashboard", keys: "API keys" }[VIEW] + " · Free LLM API";
+
+function nextPage() {
+  const n = new URLSearchParams(location.search).get("next") || "";
+  return /^\/(?!\/)[\w\-\/]*$/.test(n) ? n : "/dashboard"; // same-site paths only
+}
+
 // ---- log in / sign up ----
-let mode = "login";
+let mode = PAGE === "/signup" ? "signup" : "login";
 function setMode(m) {
   mode = m;
   $("tab-login").setAttribute("aria-selected", m === "login");
@@ -178,25 +203,22 @@ function setMode(m) {
   $("pw").autocomplete = m === "login" ? "current-password" : "new-password";
   $("pw").placeholder = m === "signup" ? "at least 8 characters" : "";
   $("auth-error").hidden = true;
+  document.title = (m === "signup" ? "Create account" : "Log in") + " · Free LLM API";
 }
-$("tab-login").onclick = () => setMode("login");
-$("tab-signup").onclick = () => setMode("signup");
+for (const m of ["login", "signup"]) {
+  $("tab-" + m).onclick = (e) => { e.preventDefault(); history.replaceState(null, "", "/" + m + location.search); setMode(m); };
+}
 $("auth-form").onsubmit = async (e) => {
   e.preventDefault();
   $("auth-submit").disabled = true; $("auth-error").hidden = true;
   try {
     await call("POST", "/auth/" + mode, { email: $("em").value, password: $("pw").value, name: $("name").value });
-    $("pw").value = "";
-    await load();
+    location.href = nextPage();
   } catch (err) {
     $("auth-error").textContent = err.message; $("auth-error").hidden = false;
-  } finally { $("auth-submit").disabled = false; }
+    $("auth-submit").disabled = false;
+  }
 };
-$("logout").onclick = async () => { await call("POST", "/auth/logout", {}).catch(() => {}); show(false); };
-
-function show(loggedIn) {
-  $("auth").hidden = loggedIn; $("app").hidden = !loggedIn; $("who").hidden = !loggedIn;
-}
 
 // ---- keys ----
 $("key-form").onsubmit = async (e) => {
@@ -237,6 +259,17 @@ function renderKeys(keys, byKey) {
 }
 
 // ---- usage ----
+function renderByKey(keys, byKey) {
+  const names = new Map(keys.map((k) => [k.id, k.name + (k.revoked_at ? " (revoked)" : "")]));
+  const tb = $("by-key"); tb.replaceChildren();
+  if (!byKey.length) { const tr = el("tr"); tr.append(el("td", { colspan: 3, class: "hint" }, "No requests yet.")); tb.append(tr); return; }
+  for (const k of [...byKey].sort((a, b) => (b.tokens_in + b.tokens_out) - (a.tokens_in + a.tokens_out))) {
+    const tr = el("tr");
+    tr.append(el("td", {}, names.get(k.key_id) || "Key #" + k.key_id), el("td", { class: "num" }, fmtNum(k.requests)), el("td", { class: "num" }, fmtNum((k.tokens_in || 0) + (k.tokens_out || 0))));
+    tb.append(tr);
+  }
+}
+
 function renderUsage(u) {
   const byDay = new Map(u.days.map((d) => [d.day, d]));
   const days = [];
@@ -312,18 +345,26 @@ function fillSnippets(key) {
 }
 
 async function load() {
+  if (VIEW === "auth") return;
   try {
     const me = await call("GET", "/api/me");
-    $("email").textContent = me.user.name ? `${me.user.name} · ${me.user.email}` : me.user.email;
-    renderKeys(me.keys, me.usage.by_key); renderUsage(me.usage);
-    if ($("newkey").hidden) fillSnippets();
-    show(true);
+    if (VIEW === "dashboard") {
+      $("hello").textContent = "Signed in as " + (me.user.name ? me.user.name + " · " : "") + me.user.email;
+      $("no-keys").hidden = me.keys.some((k) => !k.revoked_at);
+      renderUsage(me.usage); renderByKey(me.keys, me.usage.by_key);
+    } else {
+      renderKeys(me.keys, me.usage.by_key);
+      if ($("newkey").hidden) fillSnippets();
+    }
   } catch (err) {
-    if (err.status === 401) { show(false); setMode(mode); } else { alert(err.message); }
+    if (err.status === 401) location.href = "/login?next=" + encodeURIComponent(PAGE); // session ended
+    else console.error(err);
   }
 }
+renderNav();
+setMode(mode);
 load();
-setInterval(() => { if (!$("app").hidden && document.visibilityState === "visible") load(); }, 30000);
+setInterval(() => { if (VIEW !== "auth" && document.visibilityState === "visible") load(); }, 30000);
 </script>
 </body>
 </html>
