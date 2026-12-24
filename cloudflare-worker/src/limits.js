@@ -23,6 +23,11 @@ export function isAdminEmail(env, email) {
   return admins.includes(String(email).toLowerCase());
 }
 
+// The owner: OWNER_EMAIL if set, else the first ADMIN_EMAILS entry. Master-key traffic is counted as theirs.
+export function ownerEmail(env) {
+  return String(env.OWNER_EMAIL || String(env.ADMIN_EMAILS || "").split(",")[0] || "").trim().toLowerCase() || null;
+}
+
 export function defaultLimits(env) {
   return { tokens_day: asLimit(env.DEFAULT_DAILY_TOKENS, 200_000), rpm: asLimit(env.DEFAULT_RPM, 20) };
 }
@@ -57,7 +62,7 @@ export async function tokensToday(db, userId) {
 // Checks the account's limits first, then the key's own (if the key has any).
 // The master key and admins (ADMIN_EMAILS) are never limited, not even by limits set on their keys.
 export async function checkLimits(env, who) {
-  if (!who || who.user_id === 0 || !env.LOGS_DB) return null;
+  if (!who || who.user_id === 0 || who.owner || !env.LOGS_DB) return null; // master key / owner: never limited
   const lim = limitsFor(who, env);
   if (lim.admin) return null;
   const db = env.LOGS_DB;

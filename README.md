@@ -46,12 +46,14 @@ The same proxy comes in two forms:
 npx wrangler secret put ADMIN_EMAILS   # e.g. you@example.com,teammate@example.com
 ```
 
+**The owner** is the first email in `ADMIN_EMAILS`, or the `OWNER_EMAIL` secret if you set one. Requests made with the master key are counted as the owner's (shown as "Master key" in their usage by key), so there is no separate owner row on `/admin`. The owner is never limited and can't be disabled.
+
 ## User accounts (Cloudflare Worker)
 
 - **Sign up and keys.** Users open the Worker's home page (`/`), create an account with email and password, and create API keys (`sk-llm-…`). A key is shown once; only its SHA-256 is stored. Users can revoke keys.
 - **Usage.** Each user sees their tokens and answered requests per day (last 30 days), per key and per provider.
 - **Admin.** `/admin` lists every user with tokens today, last 7 and 30 days and all time, keys and last use, and can set a user's limits and disable or re-enable a user. Clicking a user's key count lists their keys (name, start of the key, usage, limits) with **Revoke**; a revoked key stops working within a minute, and the user can still create new keys unless you disable them. `/logs` shows who each request was for.
-- **Master key.** Still works on `/v1/*`; its usage appears as "Owner (master key)".
+- **Master key.** Still works on `/v1/*`; its usage is counted as the owner's account (see above).
 - **Security.** Passwords are hashed with PBKDF2-SHA256 (100,000 iterations). Session cookies are `HttpOnly`, `Secure`, `SameSite=Lax`. State-changing calls must be JSON from the site's own origin. Sign-ups and failed log-ins are limited to 20 per IP per 15 minutes. A revoked key or disabled user stops working at once on the instance that handled it, and within a minute on others.
 - **Limits.** Every user gets a daily token limit (input + output, per UTC day) and a requests-per-minute limit, 200,000 tokens and 20 requests by default. See [Traffic limits](#traffic-limits). Usage is counted per UTC day and kept permanently; raw log lines are kept 3 days.
 

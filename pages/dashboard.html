@@ -406,7 +406,7 @@ function users(data) {
   $("users-sub").textContent = `${fmtNum(data.users.length)} signed up · ${fmtNum(active)} used it today · days are UTC`;
   const D = data.defaults || { tokens_day: 0, rpm: 0 };
   const limText = (n) => (n ? fmtNum(n) : "No limit");
-  $("limits-note").textContent = `Default limits for every user: ${D.tokens_day ? fmtNum(D.tokens_day) + " tokens a day" : "no daily token limit"}, ${D.rpm ? D.rpm + " requests a minute" : "no per-minute limit"}. A user over a limit gets a 429 error until it resets. Your master key and admins are never limited. Click a user's key count to see and revoke their keys.`;
+  $("limits-note").textContent = `Default limits for every user: ${D.tokens_day ? fmtNum(D.tokens_day) + " tokens a day" : "no daily token limit"}, ${D.rpm ? D.rpm + " requests a minute" : "no per-minute limit"}. A user over a limit gets a 429 error until it resets. You (the owner, including the master key) and admins are never limited. Click a user's key count to see and revoke their keys.`;
   const q = $("user-q").value.trim().toLowerCase();
   const list = data.users.filter((u) => !q || (u.email + " " + (u.name || "")).toLowerCase().includes(q));
   const tb = document.querySelector("#users tbody");
@@ -415,7 +415,7 @@ function users(data) {
     const tr = el("tr", u.disabled ? { class: "off" } : {});
     const who = el("td", { class: "who" }, label);
     if (sub) who.append(el("small", {}, sub));
-    if (u.admin) who.firstChild.after(el("span", { class: "tag" }, "admin"));
+    if (u.admin) who.firstChild.after(el("span", { class: "tag" }, u.owner ? "owner" : "admin"));
     const keysCell = el("td", { class: "num" });
     if (owner) keysCell.textContent = "—";
     else {
@@ -432,7 +432,7 @@ function users(data) {
     if (tl > 0) todayCell.title = `${Math.min(100, Math.round(((u.tokens_today || 0) / tl) * 100))}% of today's limit${over ? " (limit reached)" : ""}`;
     const limCell = (n, custom) => {
       const c = el("td", { class: "num lim" }, free ? "No limit" : limText(n));
-      if (!owner) c.append(el("small", {}, u.admin ? "admin" : custom ? "custom" : "default"));
+      if (!owner) c.append(el("small", {}, u.owner ? "owner" : u.admin ? "admin" : custom ? "custom" : "default"));
       return c;
     };
     tr.append(todayCell, limCell(tl, u.token_limit != null), limCell(rl, u.rpm_limit != null));
@@ -446,7 +446,7 @@ function users(data) {
       lb.onclick = () => editLimits(u, D);
       box.append(lb);
     }
-    if (!owner) {
+    if (!owner && !u.owner) { // the owner can't be disabled (the master key counts as their account)
       const b = el("button", {}, u.disabled ? "Enable" : "Disable");
       b.title = u.disabled ? "Let this user log in and use their keys again" : "Block this user's log-in and all their keys";
       b.onclick = async () => {
@@ -460,7 +460,6 @@ function users(data) {
     tr.append(act);
     return tr;
   };
-  if (data.owner && data.owner.tokens_total) tb.append(row(data.owner, "Owner (master key)", "", true));
   for (const u of list) {
     tb.append(row(u, u.email + (u.disabled ? " (disabled)" : ""), u.name || "", false));
     if (openKeys.has(u.id)) tb.append(keysRow(u));

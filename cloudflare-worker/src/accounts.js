@@ -302,7 +302,7 @@ export async function adminUsers(db) {
       COALESCE(SUM(CASE WHEN d.day >= ?3 THEN d.tokens_in + d.tokens_out END), 0) AS tokens_30d,
       COALESCE(SUM(CASE WHEN d.day >= ?3 THEN d.failed END), 0) AS failed_30d,
       COALESCE(SUM(d.tokens_in + d.tokens_out), 0) AS tokens_total`;
-  const [users, owner, daily] = await Promise.all([
+  const [users, daily] = await Promise.all([
     db.prepare(
       `SELECT u.id, u.email, u.name, u.created_at, u.last_login, u.disabled, u.token_limit, u.rpm_limit,
               (SELECT COUNT(*) FROM api_keys k WHERE k.user_id = u.id AND k.revoked_at IS NULL) AS keys,
@@ -310,13 +310,12 @@ export async function adminUsers(db) {
          FROM users u LEFT JOIN usage_daily d ON d.user_id = u.id
         GROUP BY u.id ORDER BY tokens_30d DESC, u.created_at DESC`,
     ).bind(today, d7, d30).all(),
-    db.prepare(`SELECT 0 AS id, ${sums} FROM usage_daily d WHERE d.user_id = 0`).bind(today, d7, d30).first(),
     db.prepare(
       `SELECT day, COUNT(DISTINCT user_id) AS users, SUM(requests) AS requests, SUM(tokens_in + tokens_out) AS tokens
          FROM usage_daily WHERE day >= ? GROUP BY day ORDER BY day`,
     ).bind(d30).all(),
   ]);
-  return { today, users: users.results, owner, daily: daily.results };
+  return { today, users: users.results, daily: daily.results };
 }
 
 // Admin: one user's API keys (newest first) with today's and 30 days' tokens.

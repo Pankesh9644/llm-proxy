@@ -413,6 +413,7 @@ function renderKeys(keys, byKey, limits) {
 // ---- usage ----
 function renderByKey(keys, byKey) {
   const names = new Map(keys.map((k) => [k.id, k.name + (k.revoked_at ? " (revoked)" : "")]));
+  names.set(0, "Master key"); // the owner's master-key requests
   const tb = $("by-key"); tb.replaceChildren();
   if (!byKey.length) { const tr = el("tr"); tr.append(el("td", { colspan: 3, class: "hint" }, "No requests yet.")); tb.append(tr); return; }
   for (const k of [...byKey].sort((a, b) => (b.tokens_in + b.tokens_out) - (a.tokens_in + a.tokens_out))) {

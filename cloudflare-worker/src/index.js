@@ -4,7 +4,7 @@ import FRIENDLY_JS from "../../pages/friendly.js"; // imported as text (see wran
 import NAV_JS from "../../pages/nav.js";
 import APP_HTML from "./app.html"; // sign-up / log-in / API keys / usage page for users
 import { handleAccount, lookupKey, usageStatements, adminUsers, adminKeys, adminRevokeKey, setUserDisabled, setUserLimits, sameSite, sessionUser } from "./accounts.js";
-import { checkLimits, tickStatements, defaultLimits, parseLimit, isAdminEmail } from "./limits.js";
+import { checkLimits, tickStatements, defaultLimits, parseLimit, isAdminEmail, ownerEmail } from "./limits.js";
 import { loadPool, poolStatements, handlePoolApi, adminPool, adminSetPaused } from "./pool.js";
 
 // OpenAI-compatible LLM proxy on Cloudflare Workers (free plan).
@@ -207,12 +207,25 @@ function log(status, group, model, ms, extra = "", usage, who, slot) {
   });
 }
 
-// API caller: the master key (owner, user_id 0) or a user's personal key. null = refused.
+// API caller: the master key (counted as the owner's account, key_id 0) or a user's personal key. null = refused.
 async function authenticate(request, env, ctx) {
   const given = (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "").trim();
   if (!given) return null;
-  if (env.MASTER_KEY && sameSecret(given, env.MASTER_KEY)) return { user_id: 0, key_id: 0, email: "owner" };
+  if (env.MASTER_KEY && sameSecret(given, env.MASTER_KEY)) return { ...(await ownerAccount(env)), key_id: 0, owner: true };
   return env.LOGS_DB ? lookupKey(env.LOGS_DB, given, ctx) : null;
+}
+
+// The owner's account id for master-key requests (cached 5 min). No owner account yet -> user 0, as before.
+let OWNER_CACHE = { email: null, id: 0, until: 0 };
+async function ownerAccount(env) {
+  const email = ownerEmail(env);
+  if (!email || !env.LOGS_DB) return { user_id: 0, email: "owner" };
+  const now = Date.now();
+  if (OWNER_CACHE.email !== email || OWNER_CACHE.until < now) {
+    const row = await env.LOGS_DB.prepare("SELECT id FROM users WHERE email = ?").bind(email).first().catch(() => null);
+    OWNER_CACHE = { email, id: row?.id || 0, until: now + (row ? 5 * 60e3 : 30e3) };
+  }
+  return { user_id: OWNER_CACHE.id, email: OWNER_CACHE.id ? email : "owner" };
 }
 
 // ---- Credit / limit tracking -------------------------------------------------------------
@@ -773,7 +786,8 @@ async function handleLogsApi(request, env, url, path) {
   }
   if (path === "/logs/api/users" && request.method === "GET") {
     const data = await adminUsers(env.LOGS_DB);
-    data.users = data.users.map((u) => ({ ...u, admin: isAdminEmail(env, u.email) }));
+    const owner = ownerEmail(env);
+    data.users = data.users.map((u) => ({ ...u, admin: isAdminEmail(env, u.email), owner: Boolean(owner && u.email.toLowerCase() === owner) }));
     return json(200, { ...data, defaults: defaultLimits(env) }, NO_STORE);
   }
   const userKeys = path.match(/^\/logs\/api\/users\/(\d+)\/keys$/);
@@ -802,7 +816,13 @@ async function handleLogsApi(request, env, url, path) {
       const t = parseLimit(body.token_limit, 1_000_000_000), r = parseLimit(body.rpm_limit, 100_000);
       if (!t.ok || !r.ok) return json(400, { error: "Limits must be whole numbers of 0 or more (0 = no limit), or empty for the default." });
       found = await setUserLimits(env.LOGS_DB, Number(toggle[1]), t.value, r.value);
-    } else found = await setUserDisabled(env.LOGS_DB, Number(toggle[1]), Boolean(body.disabled));
+    } else {
+      if (body.disabled) {
+        const u = await env.LOGS_DB.prepare("SELECT email FROM users WHERE id = ?").bind(Number(toggle[1])).first();
+        if (u && u.email.toLowerCase() === ownerEmail(env)) return json(400, { error: "The owner can't be disabled." });
+      }
+      found = await setUserDisabled(env.LOGS_DB, Number(toggle[1]), Boolean(body.disabled));
+    }
     return found ? json(200, { ok: true }, NO_STORE) : json(404, { error: "User not found" });
   }
   return openaiError(404, `No route for ${path}`, "invalid_request_error");
