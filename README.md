@@ -77,6 +77,8 @@ Limits apply to `/v1/chat/completions` and `/v1/embeddings` for users' own keys 
 
 Users can add their own provider API keys at `/providers`. Every key in the pool serves **everyone's** requests, next to the owner's keys from Worker secrets.
 
+**Privacy:** a request that runs on a pooled key is sent with that user's key, so they may see the prompt in their provider account (for example Groq's or OpenRouter's request logs). The sign-up page, `/keys` and `/providers` say so. Some providers' terms don't allow sharing a key; the `/providers` page asks people to check theirs.
+
 - **Checked first.** A key is tested with one call to its provider before it is saved. Wrong keys are refused; a key whose account has no credits is accepted with a note.
 - **Encrypted.** Keys are stored with AES-GCM using the `KEY_SECRET` Worker secret (`openssl rand -base64 32`, then `npx wrangler secret put KEY_SECRET`). Only the last 4 characters are shown again. Keep a copy of `KEY_SECRET`: without it, stored keys can't be read and must be added again.
 - **Per-key fallback.** Requests rotate over a provider's keys. A key that is out of credits, rate-limited or rejected is skipped until it should work again, and the next key of the same provider is tried (up to 3) before moving to the next provider. A key the provider rejects as invalid is marked "rejected"; its owner can fix it at the provider and click "Check again".

@@ -141,7 +141,7 @@
       <p><button class="primary" id="auth-submit" type="submit" style="width:100%">Log in</button></p>
     </form>
     <p class="hint">Just want to look? <a href="/logs">See the live logs</a> without an account.</p>
-    <p class="note">Requests are answered by the free tiers of these providers, which may use prompts to improve their models. Don't send passwords, personal or confidential data.</p>
+    <p class="note">Requests are answered by the free tiers of these providers, which may use prompts to improve their models. A request can also run on a provider key that another user shared, and that person may be able to see the prompt in their provider account. Don't send passwords, personal or confidential data.</p>
   </section>
 </div>
 
@@ -224,9 +224,10 @@
     <dl>
       <dt>Base URL</dt><dd><code id="base-v1"></code> <span class="hint">(apps that add <code>/v1</code> themselves, like Hermes "OpenAI Compatible": <code id="base"></code>)</span></dd>
       <dt>API key</dt><dd>one of your keys above</dd>
-      <dt>Models</dt><dd class="models"><code>auto-chat</code><code>gemini</code><code>groq-chat</code><code>openrouter-chat</code><code>ollama</code><code>embed</code></dd>
+      <dt>Models</dt><dd class="models"><code>auto-chat</code><code>gemini</code><code>groq-chat</code><code>openrouter-chat</code><code>ollama</code><code>workers-ai-chat</code><code>embed</code></dd>
     </dl>
     <p class="hint" style="margin-top:10px"><code>auto-chat</code> picks a provider by request size; naming a provider tries it first, then the others.</p>
+    <p class="note" style="margin-top:10px"><strong>Who can see your prompts.</strong> Each request goes to one of the free providers, which may keep prompts and use them to improve their models. It may also run on a provider key another user <a href="/providers">shared</a>; that person may then see your prompt in their provider account (for example in Groq's or OpenRouter's request logs). Don't send passwords, personal or confidential data.</p>
     <pre id="curl"></pre>
     <pre id="py"></pre>
   </section>
@@ -249,6 +250,7 @@
   <section id="add-section">
     <h2 data-icon="plus">Add a provider key</h2>
     <p class="note"><strong>Your key will be used for everyone's requests</strong>, not just yours. Use a free-tier key: on a paid account, other people's requests would cost you money. You can pause or remove it any time.</p>
+    <p class="note" style="margin-top:8px"><strong>Other people's prompts.</strong> Their requests are sent with your key, so your provider account may show or keep their prompts (for example Groq's or OpenRouter's request logs). Respect their privacy: don't read, keep or share them, and turn off prompt logging in your provider settings where you can. Some providers' terms don't allow sharing a key; check yours before adding it.</p>
     <form id="pk-form">
       <label>Provider</label>
       <div class="choices" id="pk-choices"></div>
