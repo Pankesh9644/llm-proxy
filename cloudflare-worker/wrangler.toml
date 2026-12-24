@@ -33,3 +33,8 @@ fallthrough = false
 [vars]
 DEFAULT_DAILY_TOKENS = "0"        # tokens (in + out) per user per UTC day; 0 = no daily limit
 DEFAULT_RPM = "20"                # requests per user per minute
+SHARED_DAILY_TOKENS = "2000000"   # one daily token cap for all non-admin users together; 0 = none (changeable on /admin)
+SIGNUPS_PER_IP_DAY = "3"          # new accounts allowed per IP per day; 0 = no limit
+# Cloudflare Turnstile ("I'm human" check) on sign-up: put the widget's site key here (it's public) and its
+# secret key with `npx wrangler secret put TURNSTILE_SECRET`. Empty or no secret = no check.
+TURNSTILE_SITE_KEY = ""

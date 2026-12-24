@@ -79,6 +79,12 @@
   #users tr.off td { color: var(--muted); }
   #users td.lim small { display: block; color: var(--muted); font-size: 11px; }
   #users td.over { color: var(--fail); font-weight: 600; }
+  .shared-cap { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 4px 0 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; font-size: 13px; }
+  .shared-cap .bar { flex: 1 1 160px; max-width: 280px; height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
+  .shared-cap .bar > div { height: 100%; background: var(--accent, #6d5efc); }
+  .shared-cap.full .bar > div { background: var(--fail); }
+  .shared-cap.full strong { color: var(--fail); }
+  .shared-cap button { font: inherit; font-size: 12px; padding: 3px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); cursor: pointer; }
   #users td .act { display: flex; gap: 6px; }
   #users button.keys-btn { min-width: 44px; }
   #users button.keys-btn[aria-expanded=true] { border-color: var(--text); }
@@ -89,15 +95,15 @@
   #users table.sub tr.revoked td { color: var(--muted); }
   #users .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
   #users .tag { font-size: 11px; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); margin-left: 6px; }
-  #limits-dlg { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--text); padding: 18px 20px; max-width: 420px; }
-  #limits-dlg::backdrop { background: rgba(0,0,0,.35); }
-  #limits-dlg h3 { margin: 0 0 4px; font-size: 16px; }
-  #limits-dlg label { display: block; font-size: 13px; margin-top: 12px; }
-  #limits-dlg input { font: inherit; width: 100%; box-sizing: border-box; margin-top: 4px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg, var(--panel)); color: var(--text); }
-  #limits-dlg .hint { font-size: 12px; color: var(--muted); }
-  #limits-dlg .btns { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; }
-  #limits-dlg button { font: inherit; font-size: 13px; padding: 5px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); cursor: pointer; }
-  #limits-dlg button.primary { background: var(--accent, #6d5efc); border-color: transparent; color: #fff; }
+  #limits-dlg, #shared-dlg { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--text); padding: 18px 20px; max-width: 420px; }
+  #limits-dlg::backdrop, #shared-dlg::backdrop { background: rgba(0,0,0,.35); }
+  #limits-dlg h3, #shared-dlg h3 { margin: 0 0 4px; font-size: 16px; }
+  #limits-dlg label, #shared-dlg label { display: block; font-size: 13px; margin-top: 12px; }
+  #limits-dlg input, #shared-dlg input { font: inherit; width: 100%; box-sizing: border-box; margin-top: 4px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg, var(--panel)); color: var(--text); }
+  #limits-dlg .hint, #shared-dlg .hint { font-size: 12px; color: var(--muted); }
+  #limits-dlg .btns, #shared-dlg .btns { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; }
+  #limits-dlg button, #shared-dlg button { font: inherit; font-size: 13px; padding: 5px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); cursor: pointer; }
+  #limits-dlg button.primary, #shared-dlg button.primary { background: var(--accent, #6d5efc); border-color: transparent; color: #fff; }
   #pool td, #pool th { white-space: nowrap; }
   #pool td.err { white-space: normal; max-width: 320px; color: var(--muted); font-size: 12px; }
   #pool button { font: inherit; font-size: 12px; padding: 3px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); cursor: pointer; }
@@ -123,6 +129,7 @@
 
   <section id="users-section" hidden>
     <h2 data-icon="users">Users</h2>
+    <div class="shared-cap" id="shared-cap" hidden></div>
     <div class="controls-row">
       <span class="sub" id="users-sub"></span>
       <input type="search" id="user-q" placeholder="Search email or name">
@@ -145,6 +152,17 @@
       <p class="hint">Leave empty to use the default. 0 = no limit. Takes effect within a minute.</p>
       <div class="hint" id="limits-err" style="color:var(--fail)"></div>
       <div class="btns"><button value="cancel" formnovalidate>Cancel</button><button value="save" class="primary" id="lim-save">Save</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="shared-dlg">
+    <form method="dialog" id="shared-form">
+      <h3>Shared daily cap</h3>
+      <div class="hint">One token budget per UTC day for all users together (admins and the owner don't count). When it's used up, every non-admin user gets a 429 until 00:00 UTC.</div>
+      <label>Tokens per day for all users<input id="shared-tokens" inputmode="numeric"></label>
+      <p class="hint">Leave empty for the default. 0 = no cap. "2m" and "500k" work too.</p>
+      <div class="hint" id="shared-err" style="color:var(--fail)"></div>
+      <div class="btns"><button value="cancel" formnovalidate>Cancel</button><button value="save" class="primary">Save</button></div>
     </form>
   </dialog>
 
@@ -405,8 +423,9 @@ function users(data) {
   const active = data.users.filter((u) => u.requests_today > 0).length;
   $("users-sub").textContent = `${fmtNum(data.users.length)} signed up · ${fmtNum(active)} used it today · days are UTC`;
   const D = data.defaults || { tokens_day: 0, rpm: 0 };
+  sharedCapBox(data.shared);
   const limText = (n) => (n ? fmtNum(n) : "No limit");
-  $("limits-note").textContent = `Default limits for every user: ${D.tokens_day ? fmtNum(D.tokens_day) + " tokens a day" : "no daily token limit"}, ${D.rpm ? D.rpm + " requests a minute" : "no per-minute limit"}. A user over a limit gets a 429 error until it resets. You (the owner, including the master key) and admins are never limited. Click a user's key count to see and revoke their keys.`;
+  $("limits-note").textContent = `Default limits for every user: ${D.tokens_day ? fmtNum(D.tokens_day) + " tokens a day" : "no daily token limit"}, ${D.rpm ? D.rpm + " requests a minute" : "no per-minute limit"}. A user over a limit gets a 429 error until it resets; so does everyone (except admins) once the shared daily cap above is used up. You (the owner, including the master key) and admins are never limited. Click a user's key count to see and revoke their keys.`;
   const q = $("user-q").value.trim().toLowerCase();
   const list = data.users.filter((u) => !q || (u.email + " " + (u.name || "")).toLowerCase().includes(q));
   const tb = document.querySelector("#users tbody");
@@ -465,6 +484,46 @@ function users(data) {
     if (openKeys.has(u.id)) tb.append(keysRow(u));
   }
   if (!list.length) { const tr = el("tr"); tr.append(el("td", { colspan: 13, class: "empty" }, q ? "No user matches." : "No one has signed up yet.")); tb.append(tr); }
+}
+
+function sharedCapBox(S) {
+  const box = $("shared-cap");
+  if (!S) { box.hidden = true; return; }
+  box.hidden = false;
+  const cap = S.tokens_day, used = S.used_today || 0, full = cap > 0 && used >= cap;
+  box.className = "shared-cap" + (full ? " full" : "");
+  box.replaceChildren();
+  const text = el("span");
+  text.append(el("strong", {}, "Shared daily cap: "));
+  text.append(cap ? `${fmtNum(used)} of ${fmtNum(cap)} tokens used today by all users${full ? " (reached: users get a 429 until 00:00 UTC)" : ""}` : `no cap (${fmtNum(used)} tokens used today by all users)`);
+  text.append(el("small", { style: "color:var(--muted)" }, S.custom ? " · custom" : " · default"));
+  box.append(text);
+  if (cap) {
+    const bar = el("div", { class: "bar", role: "img", "aria-label": `${Math.min(100, Math.round((used / cap) * 100))}% used` });
+    const fill = el("div"); fill.style.width = Math.min(100, (used / cap) * 100) + "%";
+    bar.append(fill); box.append(bar);
+  }
+  const b = el("button", {}, "Change");
+  b.onclick = () => editShared(S);
+  box.append(b);
+}
+
+function editShared(S) {
+  const dlg = $("shared-dlg");
+  $("shared-tokens").value = S.custom ? S.tokens_day : "";
+  $("shared-tokens").placeholder = `default: ${S.default ? fmtNum(S.default) : "no cap"}`;
+  $("shared-err").textContent = "";
+  $("shared-form").onsubmit = async (e) => {
+    if (e.submitter?.value !== "save") return;
+    e.preventDefault();
+    const v = $("shared-tokens").value.trim().toLowerCase().replace(/[\s,_]/g, "");
+    const m = v.match(/^(\d+(?:\.\d+)?)(k|m)?$/);
+    const value = v === "" ? null : m ? Math.round(Number(m[1]) * (m[2] === "m" ? 1e6 : m[2] === "k" ? 1e3 : 1)) : v;
+    const res = await fetch("/logs/api/settings", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ shared_daily_tokens: value }) });
+    if (!res.ok) { $("shared-err").textContent = (await res.json().catch(() => ({}))).error || "Could not save (" + res.status + ")"; return; }
+    dlg.close(); load();
+  };
+  dlg.showModal();
 }
 
 function editLimits(u, D) {

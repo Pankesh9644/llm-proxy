@@ -4,6 +4,8 @@
 //
 // Tokens per day: read from usage_daily, which is written right after each request, so the request that
 // crosses the limit still finishes and the next one is refused.
+// Shared daily cap: one token budget per UTC day for all non-admin users together (settings.shared_daily_tokens,
+// default SHARED_DAILY_TOKENS), so many new accounts can't use up the providers' free quota between them.
 // Requests per minute: request_ticks in D1 (shared by all Cloudflare instances, written right after the
 // request) plus a count kept on this instance, so a burst from one client is caught at once.
 
@@ -30,6 +32,49 @@ export function ownerEmail(env) {
 
 export function defaultLimits(env) {
   return { tokens_day: asLimit(env.DEFAULT_DAILY_TOKENS, 200_000), rpm: asLimit(env.DEFAULT_RPM, 20) };
+}
+
+// ---- Shared daily cap (all non-admin users together) -------------------------------------------
+export const SHARED_SETTING = "shared_daily_tokens";
+
+// Every admin email plus the owner's: their tokens don't count toward the shared cap.
+function exemptEmails(env) {
+  const list = String(env.ADMIN_EMAILS || "").toLowerCase().split(",").map((e) => e.trim()).filter(Boolean);
+  const owner = ownerEmail(env);
+  if (owner && !list.includes(owner)) list.push(owner);
+  return list;
+}
+
+// D1 statements: [the setting, tokens used today by non-admin users].
+function sharedStatements(db, env, day) {
+  const exempt = exemptEmails(env);
+  const notIn = exempt.length ? ` AND lower(u.email) NOT IN (${exempt.map(() => "?").join(", ")})` : "";
+  return [
+    db.prepare("SELECT value FROM settings WHERE key = ?").bind(SHARED_SETTING),
+    db.prepare(`SELECT COALESCE(SUM(d.tokens_in + d.tokens_out), 0) AS t FROM usage_daily d JOIN users u ON u.id = d.user_id WHERE d.day = ?${notIn}`)
+      .bind(day, ...exempt),
+  ];
+}
+
+// The cap from the setting row (null = no row) and the default. 0 = no cap.
+const sharedCapFrom = (value, env) => asLimit(value, asLimit(env.SHARED_DAILY_TOKENS, 2_000_000));
+
+// For /admin: { tokens_day, custom, used_today, default }.
+export async function sharedCap(env) {
+  const [setting, used] = (await env.LOGS_DB.batch(sharedStatements(env.LOGS_DB, env, today()))).map((r) => r.results[0] || {});
+  return {
+    tokens_day: sharedCapFrom(setting.value, env),
+    custom: setting.value != null,
+    default: asLimit(env.SHARED_DAILY_TOKENS, 2_000_000),
+    used_today: used.t || 0,
+  };
+}
+
+// Admin: set the shared cap. null = back to the default, 0 = no cap.
+export async function setSharedCap(db, value) {
+  if (value == null) await db.prepare("DELETE FROM settings WHERE key = ?").bind(SHARED_SETTING).run();
+  else await db.prepare("INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at")
+    .bind(SHARED_SETTING, String(value), Date.now()).run();
 }
 
 // { tokens_day, rpm, custom_tokens, custom_rpm, admin } for a user row with email, token_limit, rpm_limit. 0 = no limit.
@@ -75,16 +120,18 @@ export async function checkLimits(env, who) {
     db.prepare("SELECT COALESCE(SUM(tokens_in + tokens_out), 0) AS t FROM usage_daily WHERE user_id = ? AND day = ?").bind(who.user_id, day),
     db.prepare("SELECT COUNT(*) AS n, MIN(ts) AS first FROM request_ticks WHERE user_id = ? AND ts > ?").bind(who.user_id, now - WINDOW_MS),
   ];
+  q.push(...sharedStatements(db, env, day)); // res[2], res[3]
   if (keyTokens || keyRpm) q.push(
     db.prepare("SELECT COALESCE(SUM(tokens_in + tokens_out), 0) AS t FROM usage_daily WHERE user_id = ? AND key_id = ? AND day = ?").bind(who.user_id, who.key_id, day),
     db.prepare("SELECT COUNT(*) AS n, MIN(ts) AS first FROM request_ticks WHERE key_id = ? AND ts > ?").bind(who.key_id, now - WINDOW_MS),
   );
   const res = (await db.batch(q)).map((r) => r.results[0] || {});
+  const shared = { tokens: sharedCapFrom(res[2].value, env), used: res[3].t || 0 };
 
   const checks = [
     { scope: "account", tokens: lim.tokens_day, rpm: lim.rpm, used: res[0].t || 0, shared: res[1], local: recent(uKey) },
   ];
-  if (keyTokens || keyRpm) checks.push({ scope: "key", tokens: keyTokens, rpm: keyRpm, used: res[2].t || 0, shared: res[3], local: recent(kKey) });
+  if (keyTokens || keyRpm) checks.push({ scope: "key", tokens: keyTokens, rpm: keyRpm, used: res[4].t || 0, shared: res[5], local: recent(kKey) });
 
   for (const c of checks) {
     const isKey = c.scope === "key";
@@ -114,6 +161,17 @@ export async function checkLimits(env, who) {
         headers: { "Retry-After": String(retry), "x-ratelimit-limit-requests": String(c.rpm), "x-ratelimit-remaining-requests": "0" },
       };
     }
+  }
+
+  if (shared.tokens > 0 && shared.used >= shared.tokens) {
+    const retry = secondsToMidnightUtc();
+    const when = retry < 3600 ? Math.ceil(retry / 60) + " min" : Math.round(retry / 3600) + " h";
+    return {
+      log: `QUOTA shared daily cap reached: ${shared.used} of ${shared.tokens} tokens today for all users`,
+      message: `The proxy's shared daily limit for all users is reached (${shared.used.toLocaleString("en")} of ${shared.tokens.toLocaleString("en")} tokens today). It resets at 00:00 UTC (in ${when}).`,
+      code: "shared_daily_token_limit_reached",
+      headers: { "Retry-After": String(retry), "x-should-retry": "false" },
+    };
   }
 
   for (const [k, list] of [[uKey, checks[0].local], [kKey, checks[1]?.local || recent(kKey)]]) {

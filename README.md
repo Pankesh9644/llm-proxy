@@ -64,6 +64,12 @@ Limits apply to `/v1/chat/completions` and `/v1/embeddings` for users' own keys 
 - **How it counts.** Tokens come from the daily usage table, so the request that crosses the limit still finishes and the next one is refused. Requests per minute are counted in D1 (`request_ticks`, shared by all Cloudflare instances) and in memory on each instance; a burst spread over several instances within a second or two can pass the limit by a few requests.
 - Users see their limit and today's use under **Your limits** on `/dashboard`.
 - **Per key:** on `/keys`, users can give each key its own tokens per day and requests per minute, when creating it or later with **Limits**. Empty means the key has no limit of its own. The account limits still apply to all the user's keys together, so a key limit can only make a key stricter. A key over its limit is refused while the user's other keys keep working; the error says "this key's" limit, and `/logs` shows the key number.
+- **Shared daily cap:** one token budget per UTC day for all non-admin users together (`SHARED_DAILY_TOKENS`, default 2,000,000; `0` = no cap). It stops many new accounts from using up the providers' free quota between them. Change it on `/admin` with **Change** next to "Shared daily cap" (empty = back to the default). Once it is used up, every non-admin user gets a 429 (`shared_daily_token_limit_reached`, `x-should-retry: false`) until 00:00 UTC. Admins' and the owner's tokens don't count toward it.
+
+### Sign-up protection
+
+- **New accounts per IP:** at most `SIGNUPS_PER_IP_DAY` (default 3) a day from one IP; more get a 429. Only a keyed hash of the IP is stored with the account, never the IP itself.
+- **"I'm human" check (Cloudflare Turnstile), optional.** In the Cloudflare dashboard, open **Turnstile → Add widget**, add the Worker's hostname (`llm-proxy.llm-proxy-worker.workers.dev`), and choose **Managed**. Put the **site key** (public) in `TURNSTILE_SITE_KEY` in `wrangler.toml`, then run `npx wrangler secret put TURNSTILE_SECRET` and paste the **secret key**. Deploy. The sign-up form then shows the check, and sign-up without it gets a 403. With either one missing, sign-up works without the check.
 
 ## Shared provider keys
 

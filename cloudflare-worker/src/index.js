@@ -4,7 +4,7 @@ import FRIENDLY_JS from "../../pages/friendly.js"; // imported as text (see wran
 import NAV_JS from "../../pages/nav.js";
 import APP_HTML from "./app.html"; // sign-up / log-in / API keys / usage page for users
 import { handleAccount, lookupKey, usageStatements, adminUsers, adminKeys, adminRevokeKey, setUserDisabled, setUserLimits, sameSite, sessionUser, keyGuessBlocked, recordKeyFailure, KEY_BLOCK_SECONDS } from "./accounts.js";
-import { checkLimits, tickStatements, defaultLimits, parseLimit, isAdminEmail, ownerEmail } from "./limits.js";
+import { checkLimits, tickStatements, defaultLimits, parseLimit, isAdminEmail, ownerEmail, sharedCap, setSharedCap } from "./limits.js";
 import { loadPool, poolStatements, handlePoolApi, adminPool, adminSetPaused } from "./pool.js";
 
 // OpenAI-compatible LLM proxy on Cloudflare Workers (free plan).
@@ -732,6 +732,12 @@ function simplePage(title, html) {
 <body><nav id="nav" class="topnav" data-current="admin"></nav><main><h1>${title}</h1>${html}</main><script src="/logs/nav.js"></script><script>renderNav()</script></body></html>`;
 }
 
+// The account page, with the public Turnstile site key filled in (empty = no check on sign-up).
+const appPage = (env) => {
+  const siteKey = env.TURNSTILE_SECRET && /^[\w-]{1,100}$/.test(env.TURNSTILE_SITE_KEY || "") ? env.TURNSTILE_SITE_KEY : "";
+  return page(APP_HTML.replace("__TURNSTILE_SITE_KEY__", siteKey));
+};
+
 // Pages. Returns null for paths that aren't pages (API calls like GET /v1/models never reach viewer()).
 const PAGE_PATHS = new Set(["", "/", "/app", "/login", "/signup", "/dashboard", "/keys", "/providers", "/admin"]);
 async function handlePage(request, env, url, path, ctx) {
@@ -740,8 +746,8 @@ async function handlePage(request, env, url, path, ctx) {
   const v = await viewer(request, env, ctx);
   if (path === "" || path === "/") return redirect(v.user ? "/dashboard" : "/login");
   if (path === "/app") return redirect("/dashboard"); // old address
-  if (path === "/login" || path === "/signup") return v.user ? redirect(nextPath(url)) : page(APP_HTML);
-  if (path === "/dashboard" || path === "/keys" || path === "/providers") return v.user ? page(APP_HTML) : redirect(`/login?next=${path}`);
+  if (path === "/login" || path === "/signup") return v.user ? redirect(nextPath(url)) : appPage(env);
+  if (path === "/dashboard" || path === "/keys" || path === "/providers") return v.user ? appPage(env) : redirect(`/login?next=${path}`);
   if (path === "/admin") {
     if (v.admin) return page(DASHBOARD_HTML);
     if (v.blocked) return page(simplePage("Too many wrong keys", `<p>Too many wrong master keys were tried from your network. Wait ${KEY_BLOCK_SECONDS / 60} minutes and try again, or <a href="/login?next=/admin">log in</a> with an admin account.</p>`), 429, { "Retry-After": String(KEY_BLOCK_SECONDS) });
@@ -817,7 +823,16 @@ async function handleLogsApi(request, env, url, path, ctx) {
     const data = await adminUsers(env.LOGS_DB);
     const owner = ownerEmail(env);
     data.users = data.users.map((u) => ({ ...u, admin: isAdminEmail(env, u.email), owner: Boolean(owner && u.email.toLowerCase() === owner) }));
-    return json(200, { ...data, defaults: defaultLimits(env) }, NO_STORE);
+    return json(200, { ...data, defaults: defaultLimits(env), shared: await sharedCap(env) }, NO_STORE);
+  }
+  if (path === "/logs/api/settings" && request.method === "POST") {
+    // { shared_daily_tokens }: null = back to the default, 0 = no cap.
+    if (!sameSite(request)) return json(403, { error: "Cross-site request refused" });
+    const body = await request.json().catch(() => ({}));
+    const t = parseLimit(body.shared_daily_tokens, 100_000_000_000);
+    if (!t.ok) return json(400, { error: "The shared cap must be a whole number of 0 or more (0 = no cap), or empty for the default." });
+    await setSharedCap(env.LOGS_DB, t.value);
+    return json(200, { ok: true, shared: await sharedCap(env) }, NO_STORE);
   }
   const userKeys = path.match(/^\/logs\/api\/users\/(\d+)\/keys$/);
   if (userKeys && request.method === "GET") return json(200, { keys: await adminKeys(env.LOGS_DB, Number(userKeys[1])) }, NO_STORE);

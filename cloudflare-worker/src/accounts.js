@@ -7,6 +7,8 @@ import { limitsFor, parseKeyLimit } from "./limits.js";
 // - Session cookie and API keys are random 256-bit values; only their SHA-256 is stored.
 // - State-changing browser calls must be JSON and come from this site's own origin (CSRF guard).
 // - Sign-ups and failed log-ins are counted per IP; too many in 15 minutes -> 429.
+// - Sign-up: a Cloudflare Turnstile check when TURNSTILE_SECRET is set, and at most SIGNUPS_PER_IP_DAY new
+//   accounts per IP per day (a keyed hash of the IP is stored with the account, never the IP itself).
 // - Different wrong API keys / master keys are counted per IP too; too many in 15 minutes -> every key from
 //   that IP is refused (429) until the window passes, so the master key can't be guessed by trying. The same
 //   wrong key sent again (an old saved password, a client not updated yet) counts once, so it can't block the IP.
@@ -18,6 +20,7 @@ export const KEY_PREFIX = "sk-llm-";
 const AUTH_WINDOW_MS = 15 * 60 * 1000;
 const AUTH_MAX_ATTEMPTS = 20;
 const KEY_FAIL_MAX = 20; // different wrong keys per IP per 15 minutes before key checks from that IP are refused
+const TURNSTILE_VERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
 const KEY_CACHE_MS = 60_000; // a revoked key can keep working for up to this long on a warm instance
 
 const enc = new TextEncoder();
@@ -76,6 +79,28 @@ export function sameSite(request) {
 }
 
 const clientIp = (request) => request.headers.get("CF-Connecting-IP") || "unknown";
+
+// Keyed hash of an IP (KEY_SECRET or MASTER_KEY as the key), so stored values can't be turned back into IPs.
+const ipHash = async (env, ip) => (await sha256(`${env.KEY_SECRET || env.MASTER_KEY || ""}|${ip}`)).slice(0, 32);
+const signupsPerIpDay = (env) => {
+  const n = Number(env.SIGNUPS_PER_IP_DAY ?? 3);
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 3;
+};
+
+// Cloudflare Turnstile: true when the widget's token is valid. Only called when TURNSTILE_SECRET is set.
+async function turnstilePassed(env, token, ip) {
+  if (!token || typeof token !== "string" || token.length > 2048) return false;
+  const form = new FormData();
+  form.append("secret", env.TURNSTILE_SECRET);
+  form.append("response", token);
+  if (ip !== "unknown") form.append("remoteip", ip);
+  try {
+    const res = await fetch(TURNSTILE_VERIFY_URL, { method: "POST", body: form, signal: AbortSignal.timeout(10_000) });
+    return (await res.json()).success === true;
+  } catch {
+    return false;
+  }
+}
 
 async function tooManyAttempts(db, ip, max = AUTH_MAX_ATTEMPTS) {
   const row = await db.prepare("SELECT COUNT(*) AS n FROM auth_attempts WHERE ip = ? AND ts > ?").bind(ip, Date.now() - AUTH_WINDOW_MS).first();
@@ -228,10 +253,19 @@ export async function handleAccount(request, env, path) {
       await recordAttempt(db, ip);
       if (password.length < 8 || password.length > 200) return fail(400, "Use a password of at least 8 characters.");
       const name = String(body.name || "").replace(/[\u0000-\u001f\u007f<>]/g, "").trim().slice(0, 80) || null;
+      if (env.TURNSTILE_SECRET && !(await turnstilePassed(env, body.turnstile, ip))) {
+        return fail(403, "The \"I'm human\" check didn't pass. Complete it and try again.");
+      }
       const exists = await db.prepare("SELECT id FROM users WHERE email = ?").bind(email).first();
       if (exists) return fail(409, "An account with this email already exists. Log in instead.");
-      const row = await db.prepare("INSERT INTO users (email, name, pass_hash, created_at) VALUES (?, ?, ?, ?) RETURNING id")
-        .bind(email, name, await hashPassword(password), Date.now()).first();
+      const signupIp = await ipHash(env, ip);
+      const perDay = signupsPerIpDay(env);
+      if (perDay > 0) {
+        const recent = await db.prepare("SELECT COUNT(*) AS n FROM users WHERE signup_ip = ? AND created_at > ?").bind(signupIp, Date.now() - 86400e3).first();
+        if ((recent?.n || 0) >= perDay) return fail(429, `Too many new accounts from your network today (at most ${perDay} a day). Try again tomorrow.`);
+      }
+      const row = await db.prepare("INSERT INTO users (email, name, pass_hash, created_at, signup_ip) VALUES (?, ?, ?, ?, ?) RETURNING id")
+        .bind(email, name, await hashPassword(password), Date.now(), signupIp).first();
       return json(200, { ok: true }, { "Set-Cookie": await startSession(db, row.id) });
     }
 

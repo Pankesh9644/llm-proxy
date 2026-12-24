@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="turnstile-site-key" content="__TURNSTILE_SITE_KEY__">
 <title>Free LLM API</title>
 <style>
   :root {
@@ -135,6 +136,7 @@
       <div id="name-field" hidden><label for="name" data-icon="user">Name (optional)</label><input id="name" autocomplete="name" maxlength="80"><div class="hint" style="margin:4px 0 0">Shown next to your requests on the public logs page. Your email is never shown.</div></div>
       <label for="em" data-icon="mail">Email</label><input id="em" type="email" autocomplete="email" required>
       <label for="pw" data-icon="lock">Password</label><input id="pw" type="password" autocomplete="current-password" required minlength="8">
+      <div id="ts-box" hidden style="margin-top:14px;min-height:65px"></div>
       <div class="error" id="auth-error" hidden></div>
       <p><button class="primary" id="auth-submit" type="submit" style="width:100%">Log in</button></p>
     </form>
@@ -319,19 +321,49 @@ function setMode(m) {
   $("pw").placeholder = m === "signup" ? "at least 8 characters" : "";
   $("auth-error").hidden = true;
   document.title = (m === "signup" ? "Create account" : "Log in") + " · Free LLM API";
+  showTurnstile(m === "signup");
+}
+
+// Cloudflare Turnstile ("I'm human" check) on sign-up, when the server has a site key (filled in by the Worker).
+const TS_KEY = (document.querySelector('meta[name="turnstile-site-key"]')?.content || "").replace(/^__.*__$/, "");
+let tsToken = "", tsWidget = null, tsLoading = null;
+function loadTurnstile() {
+  return tsLoading ||= new Promise((ok, bad) => {
+    const s = document.createElement("script");
+    s.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+    s.async = true; s.onload = ok;
+    s.onerror = () => { tsLoading = null; bad(new Error("Couldn't load the \"I'm human\" check. Check your connection and reload the page.")); };
+    document.head.append(s);
+  });
+}
+async function showTurnstile(on) {
+  const box = $("ts-box");
+  box.hidden = !on || !TS_KEY;
+  if (box.hidden || tsWidget !== null) return;
+  try { await loadTurnstile(); } catch (e) { $("auth-error").textContent = e.message; $("auth-error").hidden = false; return; }
+  tsWidget = turnstile.render(box, { sitekey: TS_KEY, action: "signup",
+    callback: (t) => { tsToken = t; }, "expired-callback": () => { tsToken = ""; }, "error-callback": () => { tsToken = ""; } });
+}
+function resetTurnstile() {
+  tsToken = "";
+  if (tsWidget !== null && window.turnstile) turnstile.reset(tsWidget);
 }
 for (const m of ["login", "signup"]) {
   $("tab-" + m).onclick = (e) => { e.preventDefault(); history.replaceState(null, "", "/" + m + location.search); setMode(m); };
 }
 $("auth-form").onsubmit = async (e) => {
   e.preventDefault();
-  $("auth-submit").disabled = true; $("auth-error").hidden = true;
+  $("auth-error").hidden = true;
+  const needCheck = mode === "signup" && TS_KEY;
+  if (needCheck && !tsToken) { $("auth-error").textContent = "Complete the \"I'm human\" check first."; $("auth-error").hidden = false; return; }
+  $("auth-submit").disabled = true;
   try {
-    await call("POST", "/auth/" + mode, { email: $("em").value, password: $("pw").value, name: $("name").value });
+    await call("POST", "/auth/" + mode, { email: $("em").value, password: $("pw").value, name: $("name").value, ...(needCheck && { turnstile: tsToken }) });
     location.href = nextPage();
   } catch (err) {
     $("auth-error").textContent = err.message; $("auth-error").hidden = false;
     $("auth-submit").disabled = false;
+    if (needCheck) resetTurnstile(); // a token works only once
   }
 };
 
