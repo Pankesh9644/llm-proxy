@@ -26,7 +26,10 @@
   a { color: var(--info); text-decoration: none; }
   a:hover { text-decoration: underline; }
   .right { margin-left: auto; }
-  main { padding: 8px 24px 32px; display: grid; gap: 16px; }
+  /* minmax(0, 1fr): the column is never wider than the window; wide tables scroll inside .scroll-x instead of widening the page */
+  main { padding: 8px 24px 32px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  main > *, .two > * { min-width: 0; }
+  .two > section { overflow-x: auto; }
   section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
   h2 { font-size: 13px; font-weight: 600; color: var(--muted); margin: 0 0 10px; text-transform: uppercase; letter-spacing: .04em; }
   .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 16px; }

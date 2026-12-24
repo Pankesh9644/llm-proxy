@@ -25,7 +25,9 @@
   .pagehead h1 { font-size: 20px; margin: 0; }
   a { color: var(--accent); }
   .callout { border-color: var(--accent); }
-  main { max-width: 1040px; margin: 0 auto; padding: 24px; display: grid; gap: 16px; }
+  main { max-width: 1040px; margin: 0 auto; padding: 24px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  main > *, .grid2 > * { min-width: 0; }
+  .table-wrap { overflow-x: auto; }
   section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; }
   h2 { font-size: 15px; margin: 0 0 4px; }
   .hint { color: var(--muted); font-size: 13px; margin: 0 0 12px; }
@@ -198,8 +200,8 @@
       <button id="copy-key" data-icon="copy">Copy</button> <button id="hide-key" data-icon="check">Done</button>
     </div>
     <div class="error" id="key-error" hidden></div>
-    <table style="margin-top:12px"><thead><tr><th>Name</th><th>Key</th><th>Created</th><th>Last used</th><th class="num">Tokens today</th><th>Key limits</th><th class="num">Tokens (30 days)</th><th></th></tr></thead>
-      <tbody id="keys"></tbody></table>
+    <div class="table-wrap"><table style="margin-top:12px"><thead><tr><th>Name</th><th>Key</th><th>Created</th><th>Last used</th><th class="num">Tokens today</th><th>Key limits</th><th class="num">Tokens (30 days)</th><th></th></tr></thead>
+      <tbody id="keys"></tbody></table></div>
   </section>
   <dialog id="key-limits-dlg">
     <form method="dialog" id="key-limits-form">
