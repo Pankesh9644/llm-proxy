@@ -76,7 +76,11 @@ Limits apply to `/v1/chat/completions` and `/v1/embeddings` for users' own keys 
 ### Sign-up protection
 
 - **New accounts per IP:** at most `SIGNUPS_PER_IP_DAY` (default 3) a day from one IP; more get a 429. Only a keyed hash of the IP is stored with the account, never the IP itself.
-- **"I'm human" check (Cloudflare Turnstile), optional.** In the Cloudflare dashboard, open **Turnstile → Add widget**, add the Worker's hostname (`llm-proxy.llm-proxy-worker.workers.dev`), and choose **Managed**. Put the **site key** (public) in `TURNSTILE_SITE_KEY` in `wrangler.toml`, then run `npx wrangler secret put TURNSTILE_SECRET` and paste the **secret key**. Deploy. The sign-up form then shows the check, and sign-up without it gets a 403. With either one missing, sign-up works without the check.
+- **"I'm human" check (Cloudflare Turnstile), optional.** On for this deployment. For your own, create a widget for your Worker's hostname (or in the dashboard: **Turnstile → Add widget**, mode **Managed**):
+  ```sh
+  npx wrangler turnstile widget create "llm-proxy sign-up" --domain <your-worker>.workers.dev --mode managed
+  ```
+  Put its **site key** (public) in `TURNSTILE_SITE_KEY` in `wrangler.toml` and deploy, then run `npx wrangler secret put TURNSTILE_SECRET` and paste the **secret key**. Sign-up without the check then gets a 403, usually within a minute everywhere. With either key missing, sign-up works without the check.
 
 ## Shared provider keys
 

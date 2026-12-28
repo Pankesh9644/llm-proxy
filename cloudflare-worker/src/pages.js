@@ -5,7 +5,7 @@ import DASHBOARD_HTML from "../../pages/dashboard.html";
 import APP_HTML from "./app.html";
 import { page, redirect } from "./http.js";
 import { viewer } from "./auth.js";
-import { KEY_BLOCK_SECONDS } from "./accounts.js";
+import { KEY_BLOCK_SECONDS, turnstileSiteKey } from "./accounts.js";
 
 function nextPath(url) {
   const n = url.searchParams.get("next") || "";
@@ -20,10 +20,7 @@ function simplePage(title, html) {
 }
 
 // The account page, with the public Turnstile site key filled in (empty = no check on sign-up).
-const appPage = (env) => {
-  const siteKey = env.TURNSTILE_SECRET && /^[\w-]{1,100}$/.test(env.TURNSTILE_SITE_KEY || "") ? env.TURNSTILE_SITE_KEY : "";
-  return page(APP_HTML.replace("__TURNSTILE_SITE_KEY__", siteKey));
-};
+const appPage = (env) => page(APP_HTML.replace("__TURNSTILE_SITE_KEY__", turnstileSiteKey(env)));
 
 // Pages. Returns null for paths that aren't pages (API calls like GET /v1/models never reach viewer()).
 const PAGE_PATHS = new Set(["", "/", "/app", "/login", "/signup", "/dashboard", "/keys", "/providers", "/admin"]);

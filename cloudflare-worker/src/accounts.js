@@ -7,7 +7,7 @@ import { limitsFor, parseKeyLimit } from "./limits.js";
 // - Session cookie and API keys are random 256-bit values; only their SHA-256 is stored.
 // - State-changing browser calls must be JSON and come from this site's own origin (CSRF guard).
 // - Sign-ups and failed log-ins are counted per IP; too many in 15 minutes -> 429.
-// - Sign-up: a Cloudflare Turnstile check when TURNSTILE_SECRET is set, and at most SIGNUPS_PER_IP_DAY new
+// - Sign-up: a Cloudflare Turnstile check when its two keys are set, and at most SIGNUPS_PER_IP_DAY new
 //   accounts per IP per day (a keyed hash of the IP is stored with the account, never the IP itself).
 // - Different wrong API keys / master keys are counted per IP too; too many in 15 minutes -> every key from
 //   that IP is refused (429) until the window passes, so the master key can't be guessed by trying. The same
@@ -95,7 +95,11 @@ const signupsPerIpDay = (env) => {
   return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 3;
 };
 
-// Cloudflare Turnstile: true when the widget's token is valid. Only called when TURNSTILE_SECRET is set.
+// The Turnstile site key when the check is on, else "". It needs both keys: with only one, the page couldn't show
+// the check or the server couldn't verify it, and nobody could sign up.
+export const turnstileSiteKey = (env) => (env.TURNSTILE_SECRET && /^[\w-]{1,100}$/.test(env.TURNSTILE_SITE_KEY || "") ? env.TURNSTILE_SITE_KEY : "");
+
+// Cloudflare Turnstile: true when the widget's token is valid. Only called when the check is on.
 async function turnstilePassed(env, token, ip) {
   if (!token || typeof token !== "string" || token.length > 2048) return false;
   const form = new FormData();
@@ -261,7 +265,7 @@ export async function handleAccount(request, env, path) {
       await recordAttempt(db, ip);
       if (password.length < 8 || password.length > 200) return fail(400, "Use a password of at least 8 characters.");
       const name = String(body.name || "").replace(/[\u0000-\u001f\u007f<>]/g, "").trim().slice(0, 80) || null;
-      if (env.TURNSTILE_SECRET && !(await turnstilePassed(env, body.turnstile, ip))) {
+      if (turnstileSiteKey(env) && !(await turnstilePassed(env, body.turnstile, ip))) {
         return fail(403, "The \"I'm human\" check didn't pass. Complete it and try again.");
       }
       // Without email verification, sign-up has to say when an email is taken; that answer is limited per IP
