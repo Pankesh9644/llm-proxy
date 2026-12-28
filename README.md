@@ -226,7 +226,17 @@ In any app with an "OpenAI Compatible" provider setting, use the proxy URL as th
 | File | Purpose |
 |---|---|
 | `pages/` | Logs page, admin overview page (`/admin`), shared `friendly.js` and `nav.js` (navigation, logo, icons), provider logos |
-| `cloudflare-worker/src/index.js` | Worker: routing, fallback, logs |
+| `cloudflare-worker/src/index.js` | Entry point: sends each URL to the right file below |
+| `cloudflare-worker/src/chat.js`, `embeddings.js` | The two `/v1` endpoints; `chat.js` has the fallback loop |
+| `cloudflare-worker/src/providers.js` | Providers, default order, model names clients can ask for |
+| `cloudflare-worker/src/routing.js` | Which providers to try for a request, and in what order |
+| `cloudflare-worker/src/request.js` | Checks a request, estimates its size, adapts it to each provider |
+| `cloudflare-worker/src/availability.js` | Keys and providers to skip: credits, limits, outages, quota |
+| `cloudflare-worker/src/provider-errors.js` | What a provider's error means (bad key, out of credits, limit) |
+| `cloudflare-worker/src/stream.js`, `workers-ai.js` | Streamed answers and their token count; Workers AI calls |
+| `cloudflare-worker/src/auth.js` | Who is calling: API key, master key or logged-in account |
+| `cloudflare-worker/src/pages.js`, `logs-api.js`, `status.js` | HTML pages; data and actions for `/logs` and `/admin`; provider status |
+| `cloudflare-worker/src/log.js`, `http.js`, `timeouts.js` | Log lines, responses and security headers, time limits |
 | `cloudflare-worker/src/accounts.js` | Sign-up, log-in, sessions, API keys, usage |
 | `cloudflare-worker/src/config.js` | Reads and checks the model settings from `wrangler.toml` |
 | `cloudflare-worker/src/limits.js` | Per-user and per-key limits: tokens per day, requests per minute |
