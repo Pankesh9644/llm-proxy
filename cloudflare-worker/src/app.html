@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="turnstile-site-key" content="__TURNSTILE_SITE_KEY__">
-<title>Free LLM API</title>
+<title>LLM proxy</title>
 <style>
   :root {
     --bg: #f7f7f5; --panel: #ffffff; --text: #1d1d1b; --muted: #6b6b66; --line: #e4e4df; --grid: #eeeeea;
@@ -120,6 +120,43 @@
   .st-active { color: var(--ok); background: var(--ok-bg); } .st-invalid { color: var(--fail); background: var(--fail-bg); } .st-paused { color: var(--warn); background: var(--warn-bg); }
   td.actions { white-space: nowrap; text-align: right; } td.actions button { margin-left: 4px; padding: 5px 9px; }
   .err-line { color: var(--fail); font-size: 12px; margin-top: 2px; max-width: 340px; }
+  .steps { list-style: none; counter-reset: s; margin: 10px 0 0; padding: 0; display: grid; gap: 10px; }
+  .steps li { counter-increment: s; display: flex; gap: 10px; align-items: baseline; }
+  .steps li::before { content: counter(s); flex: none; width: 22px; height: 22px; border-radius: 50%; background: var(--accent); color: var(--accent-text); font: 700 12px/22px system-ui, sans-serif; text-align: center; }
+  .steps li.done { color: var(--muted); } .steps li.done::before { content: "✓"; background: var(--ok); }
+  .stephead { display: flex; gap: 8px; align-items: center; font-size: 14px; font-weight: 600; margin: 20px 0 8px; }
+  .stephead b { flex: none; width: 22px; height: 22px; border-radius: 50%; background: var(--accent); color: var(--accent-text); font: 700 12px/22px system-ui, sans-serif; text-align: center; }
+  .pwbox { position: relative; } .pwbox input { padding-right: 64px; }
+  .pwbox button { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); border: 0; background: none; color: var(--muted); padding: 5px 9px; font-size: 12px; }
+  details.settings { margin: 0; font-size: 14px; }
+  details.settings > summary { font-size: 15px; font-weight: 600; color: var(--text); }
+  details.settings > summary .hint { font-weight: 400; margin: 0 0 0 6px; }
+  .setgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 24px 40px; margin-top: 16px; }
+  .setgrid h3 { font-size: 14px; margin: 0 0 4px; }
+  details.opt { font-size: 13px; margin-top: 10px; } details.opt .row { margin-top: 2px; }
+  .copyrow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .copyrow code { font-size: 13.5px; background: var(--bg); border: 1px solid var(--line); border-radius: 7px; padding: 6px 10px; overflow-wrap: anywhere; }
+  .modelpick { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 8px; }
+  .modelpick button { flex-direction: column; align-items: flex-start; gap: 0; text-align: left; padding: 8px 12px; }
+  .modelpick button small { color: var(--muted); font-size: 12px; }
+  .modelpick button[aria-pressed=true] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+  .codebox { position: relative; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); overflow: hidden; }
+  .codebar { display: flex; gap: 2px; align-items: center; padding: 6px; border-bottom: 1px solid var(--line); }
+  .codebar button { border: 0; background: none; padding: 5px 10px; color: var(--muted); }
+  .codebar button[aria-selected=true] { background: var(--panel); color: var(--text); font-weight: 600; box-shadow: 0 0 0 1px var(--line); }
+  .codebar .copy { margin-left: auto; color: var(--accent); }
+  .codebox pre { border: 0; border-radius: 0; margin: 0; }
+  @media (max-width: 700px) {
+    main { padding: 16px 14px 32px; } section { padding: 14px; }
+    .auth { margin: 20px auto; padding: 0 14px; }
+    input { font-size: 16px; } /* smaller text makes iPhones zoom in on focus */
+    button { min-height: 36px; }
+    .choice .hint { display: none; } .choice { margin: 0; }
+    .pagehead { flex-wrap: wrap; gap: 0 12px; }
+    .tiles { grid-template-columns: 1fr 1fr; gap: 8px; } .tile { padding: 10px 12px; } .tile .value { font-size: 20px; }
+    .table-wrap table.cards { width: auto; }
+    td.actions { text-align: left; } td.actions button:first-child { margin-left: 0; }
+  }
 </style>
 </head>
 <body>
@@ -133,11 +170,11 @@
       <a role="tab" class="tab" id="tab-login" href="/login" aria-selected="true">Log in</a>
       <a role="tab" class="tab" id="tab-signup" href="/signup" aria-selected="false">Create account</a>
     </div>
-    <p class="hint">One OpenAI-compatible API key for free models (Gemini, Groq, OpenRouter, Ollama Cloud) with automatic fallback.</p>
+    <p class="hint">One API key for free models from Gemini, Groq, OpenRouter and others. If one is busy or out of quota, the next one answers.</p>
     <form id="auth-form">
       <div id="name-field" hidden><label for="name" data-icon="user">Name (optional)</label><input id="name" autocomplete="name" maxlength="80"><div class="hint" style="margin:4px 0 0">Shown next to your requests on the public logs page. Your email is never shown.</div></div>
       <label for="em" data-icon="mail">Email</label><input id="em" type="email" autocomplete="email" required>
-      <label for="pw" data-icon="lock">Password</label><input id="pw" type="password" autocomplete="current-password" required minlength="8">
+      <label for="pw" data-icon="lock">Password</label><div class="pwbox"><input id="pw" type="password" autocomplete="current-password" required minlength="8"><button type="button" id="pw-show" aria-pressed="false">Show</button></div>
       <div id="ts-box" hidden style="margin-top:14px;min-height:65px"></div>
       <div class="error" id="auth-error" hidden></div>
       <p><button class="primary" id="auth-submit" type="submit" style="width:100%">Log in</button></p>
@@ -150,41 +187,25 @@
 <!-- /dashboard -->
 <main id="view-dashboard" hidden>
   <div class="pagehead"><h1>Dashboard</h1><span class="hint" id="hello"></span></div>
-  <section>
-    <h2 data-icon="user">Display name</h2>
-    <p class="hint">Shown next to your requests on the <a href="/logs">logs page</a>, which anyone can see. Leave it empty to stay anonymous. Your email is never shown there.</p>
-    <form class="row" id="name-form">
-      <div class="grow"><input id="display-name" maxlength="80" placeholder="e.g. Pankesh" aria-label="Display name"></div>
-      <button type="submit" data-icon="check">Save</button>
-      <span class="hint" id="name-saved" hidden style="margin:0">Saved</span>
-    </form>
+  <section class="callout" id="start" hidden>
+    <h2 data-icon="bolt">Get started</h2>
+    <ol class="steps">
+      <li id="st-key"><span><a href="/keys">Create an API key</a> and copy it</span></li>
+      <li id="st-app"><span>Put the key and the base URL <code class="base-v1"></code> in your app (<a href="/keys#how">code examples</a>)</span></li>
+      <li id="st-req"><span>Send your first request. Your usage then shows up here</span></li>
+    </ol>
   </section>
   <section>
-    <h2 data-icon="lock">Password and sessions</h2>
-    <form class="pwform" id="pw-form">
-      <label for="pw-cur">Current password</label><input id="pw-cur" type="password" autocomplete="current-password" required>
-      <label for="pw-new">New password</label><input id="pw-new" type="password" autocomplete="new-password" minlength="8" required placeholder="at least 8 characters">
-      <label for="pw-new2">New password again</label><input id="pw-new2" type="password" autocomplete="new-password" minlength="8" required>
-      <div class="error" id="pw-error" hidden></div>
-      <div class="row" style="margin-top:6px"><button type="submit" data-icon="check">Change password</button><span class="hint" id="pw-saved" hidden style="margin:0">Changed. Your other sessions were logged out.</span></div>
-    </form>
-    <div class="row" style="margin-top:14px;align-items:center"><span class="hint" id="sess-text" style="margin:0"></span><button type="button" id="logout-others">Log out other sessions</button></div>
-  </section>
-  <section class="callout" id="no-keys" hidden>
-    <strong data-icon="bolt">Create your first API key</strong> to start using the models. <a href="/keys">Go to API keys →</a>
+    <h2 data-icon="activity">Your usage</h2>
+    <div class="tiles" id="tiles"></div>
+    <div class="chart-wrap"><svg id="chart" role="img" aria-label="Tokens per day, last 30 days"></svg><div class="tip" id="tip"></div></div>
+    <details><summary>Show as table</summary><p class="hint" style="margin:8px 0 0">Days are UTC. "Provider errors" are attempts that failed and were passed on to the next provider.</p><table id="days-table"><thead><tr><th>Day</th><th class="num">Answered</th><th class="num">Provider errors</th><th class="num">Tokens in</th><th class="num">Tokens out</th></tr></thead><tbody></tbody></table></details>
   </section>
   <section id="limits" hidden>
     <h2 data-icon="clock">Your limits</h2>
     <div class="limrow"><span id="lim-tokens-text"></span><span class="hint" id="lim-rpm-text" style="margin:0"></span></div>
     <div class="limbar" id="lim-bar"><div id="lim-fill"></div></div>
     <p class="hint" id="lim-note"></p>
-  </section>
-  <section>
-    <h2 data-icon="activity">Your usage</h2>
-    <p class="hint">Counted per day (UTC). "Answered" counts successful replies; "provider errors" are attempts that failed and were passed to the next provider.</p>
-    <div class="tiles" id="tiles"></div>
-    <div class="chart-wrap"><svg id="chart" role="img" aria-label="Tokens per day, last 30 days"></svg><div class="tip" id="tip"></div></div>
-    <details><summary>Show as table</summary><table id="days-table"><thead><tr><th>Day</th><th class="num">Answered</th><th class="num">Provider errors</th><th class="num">Tokens in</th><th class="num">Tokens out</th></tr></thead><tbody></tbody></table></details>
   </section>
   <div class="grid2">
     <section>
@@ -197,6 +218,34 @@
       <p class="hint" style="margin-top:10px"><a href="/keys">Manage keys →</a></p>
     </section>
   </div>
+  <section id="account">
+    <details class="settings" id="settings">
+      <summary>Account settings <span class="hint">display name, password, other devices</span></summary>
+      <div class="setgrid">
+        <div>
+          <h3>Display name</h3>
+          <p class="hint">Shown next to your requests on the <a href="/logs">logs page</a>, which anyone can see. Leave it empty to stay anonymous. Your email is never shown there.</p>
+          <form class="row" id="name-form">
+            <div class="grow"><input id="display-name" maxlength="80" placeholder="e.g. Asha" aria-label="Display name"></div>
+            <button type="submit">Save name</button>
+          </form>
+          <h3 style="margin-top:24px">Logged-in devices</h3>
+          <p class="hint" id="sess-text"></p>
+          <button type="button" id="logout-others">Log out other devices</button>
+        </div>
+        <div>
+          <h3>Password</h3>
+          <form class="pwform" id="pw-form">
+            <label for="pw-cur">Current password</label><input id="pw-cur" type="password" autocomplete="current-password" required>
+            <label for="pw-new">New password</label><input id="pw-new" type="password" autocomplete="new-password" minlength="8" required placeholder="at least 8 characters">
+            <label for="pw-new2">New password again</label><input id="pw-new2" type="password" autocomplete="new-password" minlength="8" required>
+            <div class="error" id="pw-error" hidden></div>
+            <div class="row" style="margin-top:6px"><button type="submit">Change password</button></div>
+          </form>
+        </div>
+      </div>
+    </details>
+  </section>
 </main>
 
 <!-- /keys -->
@@ -204,22 +253,30 @@
   <div class="pagehead"><h1>API keys</h1></div>
   <section>
     <h2 data-icon="key">Your keys</h2>
-    <p class="hint">Use a key as the Bearer token / API key. Each key is shown once when you create it; only a fingerprint of it is stored.</p>
-    <form class="row" id="key-form">
-      <div class="grow"><label for="key-name">Key name</label><input id="key-name" placeholder="e.g. Hermes laptop" maxlength="60"></div>
-      <div class="lim-field"><label for="key-tokens">Tokens per day</label><input id="key-tokens" inputmode="numeric" placeholder="no limit"></div>
-      <div class="lim-field"><label for="key-rpm">Requests per min</label><input id="key-rpm" inputmode="numeric" placeholder="no limit"></div>
-      <button class="primary" type="submit" data-icon="plus">Create key</button>
+    <p class="hint">Make one key per app, so you can see what each uses and switch one off without touching the others.</p>
+    <form id="key-form">
+      <div class="row">
+        <div class="grow"><label for="key-name">Name of the app or device</label><input id="key-name" placeholder="e.g. My laptop" maxlength="60"></div>
+        <button class="primary" type="submit" data-icon="plus">Create key</button>
+      </div>
+      <details class="opt"><summary>Limit this key (optional)</summary>
+        <div class="row">
+          <div class="lim-field"><label for="key-tokens">Tokens per day</label><input id="key-tokens" inputmode="numeric" placeholder="no limit"></div>
+          <div class="lim-field"><label for="key-rpm">Requests per minute</label><input id="key-rpm" inputmode="numeric" placeholder="no limit"></div>
+        </div>
+        <p class="hint" id="key-limits-hint" style="margin:8px 0 0"></p>
+      </details>
     </form>
-    <p class="hint" id="key-limits-hint" style="margin:8px 0 0">Key limits are optional: use them to cap a script or app that uses this key. Your account limits apply to all your keys together.</p>
     <div class="newkey" id="newkey" hidden>
-      <strong>Copy your new key now.</strong> You won't be able to see it again.
+      <strong>Copy your new key now.</strong> For your safety it's shown only this once.
       <div class="k" id="newkey-value"></div>
-      <button id="copy-key" data-icon="copy">Copy</button> <button id="hide-key" data-icon="check">Done</button>
+      <div class="row"><button class="primary" id="copy-key" data-icon="copy">Copy key</button> <button id="test-key" data-icon="play">Test it</button> <button id="hide-key">I've saved it</button></div>
+      <div id="test-result" class="hint" style="margin:10px 0 0" role="status" hidden></div>
     </div>
     <div class="error" id="key-error" hidden></div>
-    <div class="table-wrap"><table style="margin-top:12px"><thead><tr><th>Name</th><th>Key</th><th>Created</th><th>Last used</th><th class="num">Tokens today</th><th>Key limits</th><th class="num">Tokens (30 days)</th><th></th></tr></thead>
+    <div class="table-wrap"><table class="cards" style="margin-top:12px"><thead><tr><th>Name</th><th>Starts with</th><th>Created</th><th>Last used</th><th class="num">Tokens today</th><th class="num">Tokens, 30 days</th><th>Limits</th><th></th></tr></thead>
       <tbody id="keys"></tbody></table></div>
+    <button id="show-revoked" type="button" style="margin-top:10px" hidden></button>
   </section>
   <dialog id="key-limits-dlg">
     <form method="dialog" id="key-limits-form">
@@ -232,54 +289,59 @@
       <div class="row" style="justify-content:flex-end;margin-top:12px"><button value="cancel" formnovalidate>Cancel</button><button value="save" class="primary">Save</button></div>
     </form>
   </dialog>
-  <section>
-    <h2 data-icon="book">How to use</h2>
-    <dl>
-      <dt>Base URL</dt><dd><code id="base-v1"></code> <span class="hint">(apps that add <code>/v1</code> themselves, like Hermes "OpenAI Compatible": <code id="base"></code>)</span></dd>
-      <dt>API key</dt><dd>one of your keys above</dd>
-      <dt>Models</dt><dd class="models"><code>auto-chat</code><code>gemini</code><code>groq-chat</code><code>openrouter-chat</code><code>ollama</code><code>workers-ai-chat</code><code>embed</code></dd>
-    </dl>
-    <p class="hint" style="margin-top:10px"><code>auto-chat</code> picks a provider by request size; naming a provider tries it first, then the others.</p>
-    <p class="note" style="margin-top:10px"><strong>Who can see your prompts.</strong> Each request goes to one of the free providers, which may keep prompts and use them to improve their models. It may also run on a provider key another user <a href="/providers">shared</a>; that person may then see your prompt in their provider account (for example in Groq's or OpenRouter's request logs). Don't send passwords, personal or confidential data.</p>
-    <pre id="curl"></pre>
-    <pre id="py"></pre>
+  <section id="how">
+    <h2 data-icon="book">Use it in your app</h2>
+    <p class="hint">Works with any app or library that supports OpenAI: choose "OpenAI compatible" and fill in these three things.</p>
+    <div class="stephead"><b>1</b>Base URL</div>
+    <div class="copyrow"><code class="base-v1"></code><button type="button" id="copy-base" data-icon="copy">Copy</button></div>
+    <p class="hint" style="margin:6px 0 0">If your app adds <code>/v1</code> itself (Hermes does), use <code id="base"></code>.</p>
+    <div class="stephead"><b>2</b>API key</div>
+    <p class="hint" style="margin:0">A key you created above. It starts with <code>sk-llm-</code>.</p>
+    <div class="stephead"><b>3</b>Model</div>
+    <div class="modelpick" id="models"></div>
+    <p class="hint" style="margin:8px 0 0">If the chat model you pick can't answer, the others are tried.</p>
+    <div class="stephead" style="margin-top:24px">Or start from code</div>
+    <div class="codebox">
+      <div class="codebar" role="tablist" id="code-tabs"><button type="button" class="copy" id="copy-code" data-icon="copy">Copy</button></div>
+      <pre id="code" tabindex="0"></pre>
+    </div>
+    <p class="note" style="margin-top:16px"><strong>Don't send passwords, personal or confidential data.</strong> Free providers may keep prompts and use them to improve their models. A request may also run on a provider key another user <a href="/providers">shared</a>, who may then see your prompt in their provider account.</p>
   </section>
 </main>
 
 <!-- /providers -->
 <main id="view-providers" hidden>
-  <div class="pagehead"><h1>Provider keys</h1><span class="hint">Add your own Gemini, Groq, OpenRouter or Ollama key to the shared pool</span></div>
-  <section>
-    <h2 data-icon="users">Shared pool</h2>
-    <p class="hint">Keys everyone has added. Each request rotates over the keys of a provider; when one is out of quota, the next key takes over before moving to another provider.</p>
-    <div class="pool" id="pool"></div>
-  </section>
-  <section id="guide-section">
-    <h2 data-icon="book">How to get a free key</h2>
-    <p class="hint">All four have a free tier. Getting a key takes a couple of minutes.</p>
-    <div class="gtabs" role="tablist" id="guide-tabs"></div>
-    <div class="guide" id="guide" role="tabpanel"></div>
+  <div class="pagehead"><h1>Provider keys</h1><span class="hint">Keys from Gemini, Groq, OpenRouter or Ollama that keep this proxy running</span></div>
+  <section id="mine" hidden>
+    <h2 data-icon="plug">Your provider keys</h2>
+    <table class="cards"><thead><tr><th>Provider</th><th>Key ends in</th><th>Status</th><th class="num">Requests served</th><th class="num">Tokens served</th><th>Last used</th><th></th></tr></thead><tbody id="pk-list"></tbody></table>
   </section>
   <section id="add-section">
-    <h2 data-icon="plus">Add a provider key</h2>
-    <p class="note"><strong>Your key will be used for everyone's requests</strong>, not just yours. Use a free-tier key: on a paid account, other people's requests would cost you money. You can pause or remove it any time.</p>
-    <p class="note" style="margin-top:8px"><strong>Other people's prompts.</strong> Their requests are sent with your key, so your provider account may show or keep their prompts (for example Groq's or OpenRouter's request logs). Respect their privacy: don't read, keep or share them, and turn off prompt logging in your provider settings where you can. Some providers' terms don't allow sharing a key; check yours before adding it.</p>
+    <h2 data-icon="plus">Share a provider key</h2>
+    <p class="hint">Free keys run out of quota quickly. Each shared key gives everyone, including you, more free requests.</p>
     <form id="pk-form">
-      <label>Provider</label>
-      <div class="choices" id="pk-choices"></div>
+      <div class="stephead"><b>1</b>Choose a provider</div>
+      <div class="choices" id="pk-choices" role="radiogroup" aria-label="Provider"></div>
+      <div class="stephead"><b>2</b><span id="guide-title"></span></div>
+      <div class="guide" id="guide"></div>
+      <div class="stephead"><b>3</b>Paste it here</div>
+      <p class="note" style="margin:0 0 6px"><strong>Your key will answer everyone's requests, not only yours.</strong> Use a free account: on a paid one, other people's requests cost you money. You can pause or remove the key any time.</p>
       <div class="row">
-        <div class="grow"><label for="pk-key" data-icon="key">API key</label><input id="pk-key" type="password" autocomplete="off" spellcheck="false" placeholder="paste the key" required></div>
-        <div class="grow"><label for="pk-label">Label (optional)</label><input id="pk-label" maxlength="60" placeholder="e.g. my free Groq key"></div>
+        <div class="grow"><label for="pk-key">Key</label><input id="pk-key" type="password" autocomplete="off" spellcheck="false" placeholder="paste the key" required></div>
+        <div class="grow"><label for="pk-label">Label (optional)</label><input id="pk-label" maxlength="60" placeholder="e.g. my free account"></div>
         <button class="primary" type="submit" id="pk-submit" data-icon="plus">Check and add</button>
       </div>
       <div class="error" id="pk-error" hidden></div>
       <div class="ok-msg" id="pk-ok" hidden></div>
-      <p class="hint" style="margin-top:10px" data-icon="lock">The key is checked with one test call, then stored encrypted. Only its last 4 characters are ever shown again.</p>
+      <p class="hint" style="margin-top:10px" data-icon="lock">The key is tested once, then stored encrypted. Only its last 4 characters are ever shown again.</p>
+      <details><summary>Before you share: other people's prompts and your provider's terms</summary>
+        <p class="hint" style="margin-top:8px">Other people's requests are sent with your key, so your provider account may show or keep their prompts (for example in Groq's or OpenRouter's request logs). Respect their privacy: don't read, keep or share them, and turn off prompt logging in your provider settings where you can. Some providers' terms don't allow sharing a key; check yours before adding it.</p></details>
     </form>
   </section>
   <section>
-    <h2 data-icon="plug">Your provider keys</h2>
-    <table><thead><tr><th>Provider</th><th>Key</th><th>Status</th><th class="num">Requests served</th><th class="num">Tokens served</th><th>Last used</th><th></th></tr></thead><tbody id="pk-list"></tbody></table>
+    <h2 data-icon="users">Keys shared by everyone</h2>
+    <p class="hint">Requests take turns over these keys. When one is out of quota, the next takes over.</p>
+    <div class="pool" id="pool"></div>
   </section>
 </main>
 
@@ -289,7 +351,14 @@ const $ = (id) => document.getElementById(id);
 const SVG = "http://www.w3.org/2000/svg";
 const NAMES = { gemini: "Gemini", groq: "Groq", openrouter: "OpenRouter", ollama: "Ollama Cloud", embed: "Embeddings" };
 const WHERE = { gemini: "aistudio.google.com/apikey", groq: "console.groq.com/keys", openrouter: "openrouter.ai/settings/keys", ollama: "ollama.com/settings/keys" };
+const short = (v) => (v >= 1e6 ? +(v / 1e6).toFixed(v < 1e7 ? 2 : 1) + "M" : v >= 1e4 ? +(v / 1e3).toFixed(1) + "K" : fmtNum(v)); // 2.17M; the full number is in the tooltip
 const fmtNum = (n) => Number(n || 0).toLocaleString();
+const fmtDay = (ts) => new Date(ts).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+function fmtAgo(ts) {
+  if (!ts) return "never";
+  const s = (Date.now() - ts) / 1000;
+  return s < 90 ? "just now" : s < 5400 ? Math.round(s / 60) + " min ago" : s < 129600 ? Math.round(s / 3600) + " h ago" : Math.round(s / 86400) + " days ago";
+}
 const fmtDate = (ts) => (ts ? new Date(ts).toLocaleString(undefined, { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "never");
 function el(tag, attrs = {}, text) {
   const e = document.createElement(tag);
@@ -335,7 +404,7 @@ function setMode(m) {
   $("pw").autocomplete = m === "login" ? "current-password" : "new-password";
   $("pw").placeholder = m === "signup" ? "at least 8 characters" : "";
   $("auth-error").hidden = true;
-  document.title = (m === "signup" ? "Create account" : "Log in") + " · Free LLM API";
+  document.title = (m === "signup" ? "Create account" : "Log in") + " · LLM proxy";
   showTurnstile(m === "signup");
 }
 
@@ -363,6 +432,10 @@ function resetTurnstile() {
   tsToken = "";
   if (tsWidget !== null && window.turnstile) turnstile.reset(tsWidget);
 }
+$("pw-show").onclick = () => {
+  const show = $("pw").type === "password";
+  $("pw").type = show ? "text" : "password"; $("pw-show").textContent = show ? "Hide" : "Show"; $("pw-show").setAttribute("aria-pressed", show); $("pw").focus();
+};
 for (const m of ["login", "signup"]) {
   $("tab-" + m).onclick = (e) => { e.preventDefault(); history.replaceState(null, "", "/" + m + location.search); setMode(m); };
 }
@@ -387,15 +460,28 @@ $("key-form").onsubmit = async (e) => {
   e.preventDefault(); $("key-error").hidden = true;
   try {
     const k = await call("POST", "/api/keys", { name: $("key-name").value, token_limit: limitValue("key-tokens"), rpm_limit: limitValue("key-rpm") });
-    $("newkey-value").textContent = k.key; $("newkey").hidden = false; $("key-name").value = ""; $("key-tokens").value = ""; $("key-rpm").value = "";
+    $("newkey-value").textContent = k.key; $("newkey").hidden = false; $("test-result").hidden = true; $("key-name").value = ""; $("key-tokens").value = ""; $("key-rpm").value = "";
     fillSnippets(k.key);
     await load();
   } catch (err) { $("key-error").textContent = err.message; $("key-error").hidden = false; }
 };
-$("copy-key").onclick = async () => {
-  try { await navigator.clipboard.writeText($("newkey-value").textContent); $("copy-key").textContent = "Copied"; setTimeout(() => ($("copy-key").textContent = "Copy"), 1500); } catch {}
-};
+copyOnClick($("copy-key"), () => $("newkey-value").textContent, "Key");
 $("hide-key").onclick = () => { $("newkey").hidden = true; $("newkey-value").textContent = ""; fillSnippets(); };
+// Sends one real request with the new key, so people know it works before setting up their app.
+$("test-key").onclick = async () => {
+  const out = $("test-result"), b = $("test-key");
+  out.hidden = false; out.textContent = "Asking the model to say hello…"; b.disabled = true;
+  try {
+    const res = await fetch("/v1/chat/completions", { method: "POST", credentials: "omit", headers: { Authorization: "Bearer " + $("newkey-value").textContent, "Content-Type": "application/json" },
+      body: JSON.stringify({ model: "auto-chat", max_tokens: 200, messages: [{ role: "user", content: "Say hello in one short sentence." }] }) });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(d.error?.message || "error " + res.status);
+    const p = res.headers.get("x-llm-provider");
+    out.textContent = `✓ It works. ${NAMES[p] || p} answered: "${(d.choices?.[0]?.message?.content || "").trim().slice(0, 200)}"`;
+    load();
+  } catch (err) { out.textContent = "The test failed: " + err.message; }
+  b.disabled = false;
+};
 
 // "50,000" / "50k" / "" -> number or null (empty = no limit).
 function limitValue(id) {
@@ -424,23 +510,29 @@ function editKeyLimits(k) {
   dlg.showModal();
 }
 
+let showRevoked = false;
 function renderKeys(keys, byKey, limits) {
   const tokens = new Map(byKey.map((k) => [k.key_id, (k.tokens_in || 0) + (k.tokens_out || 0)]));
   if (limits && limits.admin) $("key-limits-hint").textContent = "You are an admin, so no limits apply to your keys: key limits you set here are saved but ignored.";
-  else if (limits) $("key-limits-hint").textContent = "Key limits are optional: use them to cap a script or app that uses this key. "
+  else if (limits) $("key-limits-hint").textContent = "Stops an app from using too much. "
     + `Your account limits apply to all your keys together: ${limits.tokens_day ? fmtNum(limits.tokens_day) + " tokens a day" : "no daily limit"}, ${limits.rpm ? limits.rpm + " requests a minute" : "no per-minute limit"}.`;
   const tb = $("keys"); tb.replaceChildren();
-  if (!keys.length) { const tr = el("tr"); tr.append(el("td", { colspan: 8, class: "hint" }, "No keys yet. Create one above.")); tb.append(tr); return; }
-  for (const k of keys) {
+  const revoked = keys.filter((k) => k.revoked_at).length;
+  $("show-revoked").hidden = !revoked;
+  $("show-revoked").textContent = showRevoked ? "Hide revoked keys" : `Show ${revoked} revoked key${revoked === 1 ? "" : "s"}`;
+  $("show-revoked").onclick = () => { showRevoked = !showRevoked; renderKeys(keys, byKey, limits); };
+  const list = keys.filter((k) => showRevoked || !k.revoked_at);
+  if (!list.length) { const tr = el("tr"); tr.append(el("td", { colspan: 8, class: "hint" }, "No keys yet. Give your first one a name above and click Create key.")); tb.append(tr); return; }
+  for (const k of list) {
     const tr = el("tr");
     const name = el("td", {}, k.name + " ");
     if (k.revoked_at) name.append(el("span", { class: "badge b-off" }, "revoked"));
     const over = k.token_limit && k.tokens_today >= k.token_limit;
     const today = el("td", { class: "num" + (over ? " over" : "") }, fmtNum(k.tokens_today || 0));
     if (over) today.title = "This key reached its daily limit; it works again at 00:00 UTC";
-    tr.append(name, el("td", { class: "mono nowrap" }, k.prefix + "…"), el("td", {}, fmtDate(k.created_at)), el("td", {}, fmtDate(k.last_used)), today,
-      el("td", { class: "nowrap" + (k.token_limit || k.rpm_limit ? "" : " hint-cell") }, k.revoked_at ? "—" : keyLimitText(k)), el("td", { class: "num" }, fmtNum(tokens.get(k.id))));
-    const act = el("td", { class: "num nowrap" });
+    tr.append(name, el("td", { class: "mono nowrap" }, k.prefix + "…"), el("td", { title: fmtDate(k.created_at) }, fmtDay(k.created_at)), el("td", { title: fmtDate(k.last_used) }, fmtAgo(k.last_used)), today, el("td", { class: "num" }, fmtNum(tokens.get(k.id))),
+      el("td", { class: "nowrap" + (k.token_limit || k.rpm_limit ? "" : " hint-cell") }, k.revoked_at ? "—" : keyLimitText(k)));
+    const act = el("td", { class: "actions" });
     if (!k.revoked_at) {
       const lb = el("button", {}, "Limits");
       lb.onclick = () => editKeyLimits(k);
@@ -448,13 +540,14 @@ function renderKeys(keys, byKey, limits) {
       const b = el("button", { class: "danger" }, "Revoke");
       b.onclick = async () => {
         if (!confirm(`Revoke "${k.name}"? Apps using it stop working within 10 seconds.`)) return;
-        await call("POST", `/api/keys/${k.id}/revoke`, {}).catch((err) => alert(err.message));
+        await call("POST", `/api/keys/${k.id}/revoke`, {}).then(() => toast("Key revoked"), (err) => toast(err.message, true));
         load();
       };
       act.append(b);
     }
     tr.append(act); tb.append(tr);
   }
+  labelCells(tb.closest("table"));
 }
 
 // ---- usage ----
@@ -509,14 +602,16 @@ function renderUsage(u) {
   const tile = (label, value, sub) => {
     const t = el("div", { class: "tile" }); const l = el("div", { class: "label" });
     l.innerHTML = icon(TILE_ICONS[label] || "activity", 14); l.append(label);
-    t.append(l, el("div", { class: "value" }, value), el("div", { class: "sub" }, sub)); return t;
+    t.append(l, el("div", { class: "value", title: fmtNum(value) + " tokens" }, short(value)), el("div", { class: "sub" }, "tokens · " + sub)); return t;
   };
   $("tiles").replaceChildren(
-    tile("Today", fmtNum(today.tin + today.tout) + " tokens", fmtNum(today.requests) + " answered" + (LIMITS && LIMITS.tokens_day ? ` · limit ${fmtNum(LIMITS.tokens_day)}` : "")),
-    tile("Last 7 days", fmtNum(sum(last7, (d) => d.tin + d.tout)) + " tokens", fmtNum(sum(last7, (d) => d.requests)) + " answered"),
-    tile("Last 30 days", fmtNum(sum(days, (d) => d.tin + d.tout)) + " tokens", fmtNum(sum(days, (d) => d.requests)) + " answered"),
-    tile("All time", fmtNum((u.total.tokens_in || 0) + (u.total.tokens_out || 0)) + " tokens", fmtNum(u.total.requests) + " answered"),
+    tile("Today", today.tin + today.tout, fmtNum(today.requests) + " answered" + (LIMITS && LIMITS.tokens_day ? ` · limit ${fmtNum(LIMITS.tokens_day)}` : "")),
+    tile("Last 7 days", sum(last7, (d) => d.tin + d.tout), fmtNum(sum(last7, (d) => d.requests)) + " answered"),
+    tile("Last 30 days", sum(days, (d) => d.tin + d.tout), fmtNum(sum(days, (d) => d.requests)) + " answered"),
+    tile("All time", (u.total.tokens_in || 0) + (u.total.tokens_out || 0), fmtNum(u.total.requests) + " answered"),
   );
+  const any = days.some((d) => d.requests || d.failed); // a new account: no empty chart
+  document.querySelector(".chart-wrap").hidden = $("days-table").parentElement.hidden = !any;
   drawChart(days);
   $("days-table").tBodies[0].replaceChildren(...days.filter((d) => d.requests || d.failed).reverse().map((d) => {
     const tr = el("tr"); tr.append(el("td", {}, d.day), ...[d.requests, d.failed, d.tin, d.tout].map((v) => el("td", { class: "num" }, fmtNum(v)))); return tr;
@@ -541,7 +636,7 @@ function drawChart(days) {
   const mag = Math.pow(10, Math.floor(Math.log10(max / 4 || 1)));
   const step = Math.max(1, Math.ceil(max / 4 / mag) * mag), top = Math.ceil(max / step) * step;
   const y = (v) => padT + (H - padT - padB) * (1 - v / top);
-  const short = (v) => (v >= 1e6 ? +(v / 1e6).toFixed(1) + "M" : v >= 1e3 ? +(v / 1e3).toFixed(1) + "K" : String(v));
+  const every = W < 560 ? 10 : 5; // fewer dates on narrow screens
   for (let v = 0; v <= top; v += step) {
     svg.append(sv("line", { class: v ? "gridline" : "baseline", x1: padL, x2: W, y1: y(v), y2: y(v) }));
     svg.append(sv("text", { class: "axis", x: padL - 6, y: y(v) + 4, "text-anchor": "end" }, short(v)));
@@ -553,7 +648,7 @@ function drawChart(days) {
       const h = y(0) - y(v), r = Math.min(4, bw / 2, h);
       svg.append(sv("path", { d: `M${x},${y(0)} V${y(v) + r} Q${x},${y(v)} ${x + r},${y(v)} H${x + bw - r} Q${x + bw},${y(v)} ${x + bw},${y(v) + r} V${y(0)} Z`, fill: "var(--bar)" }));
     }
-    if (i % 5 === 0 || i === days.length - 1) svg.append(sv("text", { class: "axis", x: x + bw / 2, y: H - 6, "text-anchor": "middle" }, new Date(d.day + "T00:00:00Z").toLocaleDateString(undefined, { day: "numeric", month: "short", timeZone: "UTC" })));
+    if (i === days.length - 1 || (i % every === 0 && i < days.length - 3)) svg.append(sv("text", { class: "axis", x: x + bw / 2, y: H - 6, "text-anchor": i === days.length - 1 ? "end" : "middle" }, new Date(d.day + "T00:00:00Z").toLocaleDateString(undefined, { day: "numeric", month: "short", timeZone: "UTC" })));
     const hit = sv("rect", { x: padL + i * slot, y: padT, width: slot, height: H - padT - padB, fill: "transparent" });
     hit.onmousemove = (e) => {
       tip.replaceChildren(el("div", {}, d.day), el("div", {}, `Tokens: ${fmtNum(v)} (${fmtNum(d.tin)} in, ${fmtNum(d.tout)} out)`), el("div", {}, `Answered: ${fmtNum(d.requests)}`));
@@ -568,26 +663,53 @@ function drawChart(days) {
 }
 window.addEventListener("resize", () => lastDays.length && drawChart(lastDays));
 
-function fillSnippets(key) {
-  const k = key || "YOUR_KEY";
-  $("base").textContent = location.origin; $("base-v1").textContent = location.origin + "/v1";
-  $("curl").textContent = `curl ${location.origin}/v1/chat/completions \\\n  -H "Authorization: Bearer ${k}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model":"auto-chat","messages":[{"role":"user","content":"Hello"}]}'`;
-  $("py").textContent = `from openai import OpenAI\nclient = OpenAI(base_url="${location.origin}/v1", api_key="${k}")\nprint(client.chat.completions.create(model="auto-chat",\n      messages=[{"role": "user", "content": "Hello"}]).choices[0].message.content)`;
+const MODELS = [["auto-chat", "Best choice: picks by request size"], ["gemini", "Long texts, images, audio"], ["groq-chat", "Fastest answers"], ["openrouter-chat", "Small free model, reads PDFs"],
+  ["ollama", "Ollama Cloud"], ["workers-ai-chat", "Cloudflare's own models"], ["embed", "Embeddings for search"]];
+let snippetKey = "YOUR_KEY", model = "auto-chat", lang = "Python";
+function snippet() {
+  const v1 = location.origin + "/v1", emb = model === "embed";
+  if (lang === "Python") return `from openai import OpenAI\n\nclient = OpenAI(base_url="${v1}", api_key="${snippetKey}")\n` + (emb
+    ? `result = client.embeddings.create(model="embed", input="Hello")\nprint(result.data[0].embedding[:5])`
+    : `answer = client.chat.completions.create(\n    model="${model}",\n    messages=[{"role": "user", "content": "Hello"}],\n)\nprint(answer.choices[0].message.content)`);
+  if (lang === "JavaScript") return `import OpenAI from "openai";\n\nconst client = new OpenAI({ baseURL: "${v1}", apiKey: "${snippetKey}" });\n` + (emb
+    ? `const result = await client.embeddings.create({ model: "embed", input: "Hello" });\nconsole.log(result.data[0].embedding.slice(0, 5));`
+    : `const answer = await client.chat.completions.create({\n  model: "${model}",\n  messages: [{ role: "user", content: "Hello" }],\n});\nconsole.log(answer.choices[0].message.content);`);
+  return `curl ${v1}/${emb ? "embeddings" : "chat/completions"} \\\n  -H "Authorization: Bearer ${snippetKey}" \\\n  -H "Content-Type: application/json" \\\n  -d '${emb ? '{"model":"embed","input":"Hello"}' : `{"model":"${model}","messages":[{"role":"user","content":"Hello"}]}`}'`;
+}
+function showSnippet() {
+  $("code").textContent = snippet();
+  for (const b of $("models").children) b.setAttribute("aria-pressed", String(b.dataset.model === model));
+  for (const b of $("code-tabs").querySelectorAll("[role=tab]")) b.setAttribute("aria-selected", String(b.textContent === lang));
+}
+function fillSnippets(key) { snippetKey = key || "YOUR_KEY"; showSnippet(); }
+for (const c of document.querySelectorAll(".base-v1")) c.textContent = location.origin + "/v1";
+$("base").textContent = location.origin;
+copyOnClick($("copy-base"), () => location.origin + "/v1", "Base URL");
+copyOnClick($("copy-code"), snippet, "Code");
+for (const [id, about] of MODELS) {
+  const b = el("button", { type: "button", "data-model": id, title: "Copy the name and use it in the code below" });
+  b.append(el("code", {}, id), el("small", {}, about));
+  b.onclick = () => { model = id; showSnippet(); };
+  $("models").append(copyOnClick(b, () => id, "Model name"));
+}
+for (const l of ["Python", "JavaScript", "curl"]) {
+  const b = el("button", { type: "button", role: "tab" }, l); b.onclick = () => { lang = l; showSnippet(); };
+  $("copy-code").before(b);
 }
 
 // ---- display name (dashboard) ----
 $("pw-form").onsubmit = async (e) => {
-  e.preventDefault(); $("pw-error").hidden = true; $("pw-saved").hidden = true;
+  e.preventDefault(); $("pw-error").hidden = true;
   if ($("pw-new").value !== $("pw-new2").value) { $("pw-error").textContent = "The two new passwords don't match."; $("pw-error").hidden = false; return; }
   try {
     await call("POST", "/api/password", { current: $("pw-cur").value, password: $("pw-new").value });
-    $("pw-form").reset(); $("pw-saved").hidden = false; setTimeout(() => ($("pw-saved").hidden = true), 5000);
+    $("pw-form").reset(); toast("Password changed. Your other devices were logged out.");
     load();
   } catch (err) { $("pw-error").textContent = err.message; $("pw-error").hidden = false; }
 };
 $("logout-others").onclick = async () => {
-  try { const r = await call("POST", "/api/sessions/logout-others", {}); $("sess-text").textContent = `Logged out ${r.ended} other session${r.ended === 1 ? "" : "s"}.`; setTimeout(load, 2500); }
-  catch (err) { alert(err.message); }
+  try { const r = await call("POST", "/api/sessions/logout-others", {}); toast(`Logged out ${r.ended} other device${r.ended === 1 ? "" : "s"}`); load(); }
+  catch (err) { toast(err.message, true); }
 };
 function renderSessions(n) {
   $("sess-text").textContent = n > 1 ? `You're logged in on ${n} browsers or devices (this one included).` : "You're only logged in here.";
@@ -597,9 +719,9 @@ $("name-form").onsubmit = async (e) => {
   e.preventDefault();
   try {
     await call("POST", "/api/me", { name: $("display-name").value });
-    $("name-saved").hidden = false; setTimeout(() => ($("name-saved").hidden = true), 2000);
+    toast("Name saved");
     load();
-  } catch (err) { alert(err.message); }
+  } catch (err) { toast(err.message, true); }
 };
 
 // ---- provider keys (/providers) ----
@@ -612,8 +734,7 @@ const GUIDES = {
       "Accept the terms if it asks (first visit only).",
       "Click <b>Create API key</b>. If it asks for a Google Cloud project, pick one or let it create a new one.",
       "Copy the key. Gemini keys start with <code>AIza</code>.",
-      "Paste it below with <b>Gemini</b> selected and click <b>Check and add</b>.",
-    ],
+          ],
     note: "Free tier: no card needed. Don't turn on billing for that project, so it stays free.",
   },
   groq: {
@@ -623,8 +744,7 @@ const GUIDES = {
       "Go to <b>API Keys</b> in the menu.",
       "Click <b>Create API Key</b>, give it a name (e.g. <i>llm-proxy</i>) and confirm.",
       "Copy the key straight away: Groq shows it only once. Groq keys start with <code>gsk_</code>.",
-      "Paste it below with <b>Groq</b> selected and click <b>Check and add</b>.",
-    ],
+          ],
     note: "Free tier: no card needed. Limits are per Groq account, not per key: a second key from the same account adds no capacity, but a key from another account does.",
   },
   openrouter: {
@@ -634,8 +754,7 @@ const GUIDES = {
       "Open your profile menu → <b>Keys</b> ({a|openrouter.ai/settings/keys|https://openrouter.ai/settings/keys}).",
       "Click <b>Create Key</b>, give it a name. You can set a credit limit of <b>0</b> to be sure it can never spend money.",
       "Copy the key: it's shown only once. OpenRouter keys start with <code>sk-or-</code>.",
-      "Paste it below with <b>OpenRouter</b> selected and click <b>Check and add</b>.",
-    ],
+          ],
     note: "This proxy only uses OpenRouter's free models (names ending in :free), so the key isn't charged.",
   },
   ollama: {
@@ -645,8 +764,7 @@ const GUIDES = {
       "Open {a|Settings → Keys|https://ollama.com/settings/keys}.",
       "Create a new API key and give it a name.",
       "Copy the key.",
-      "Paste it below with <b>Ollama Cloud</b> selected and click <b>Check and add</b>.",
-    ],
+          ],
     note: "Ollama Cloud has a free plan with usage limits on cloud models.",
   },
 };
@@ -658,15 +776,12 @@ function guideHtml(text) {
   return text.replace(/\{a\|([^|]+)\|([^}]+)\}/g, (_, label, url) => `<a href="${url}" target="_blank" rel="noopener">${label}</a>`);
 }
 function showGuide(p) {
-  for (const t of $("guide-tabs").children) t.setAttribute("aria-selected", String(t.dataset.p === p));
   const g = GUIDES[p], box = $("guide"); box.replaceChildren();
+  $("guide-title").textContent = `Get a free ${NAMES[p]} key (takes a couple of minutes)`;
   const ol = el("ol");
   for (const step of g.steps) { const li = el("li"); li.innerHTML = guideHtml(step); ol.append(li); }
   const foot = el("div", { class: "gfoot" });
   foot.append(el("p", { class: "hint" }, g.note));
-  const go = el("button", { class: "primary", type: "button" }, `I have my ${NAMES[p]} key`);
-  go.onclick = () => { pickProvider(p); $("add-section").scrollIntoView({ behavior: "smooth", block: "start" }); setTimeout(() => $("pk-key").focus(), 300); };
-  foot.append(go);
   box.append(ol, foot);
 }
 function pickProvider(p) {
@@ -681,13 +796,9 @@ function buildChoices() {
     const lab = el("label", { class: "choice" });
     const r = el("input", { type: "radio", name: "pk-provider", value: p }); if (!i) r.checked = true;
     const txt = el("span"); txt.innerHTML = providerBadge(p, 22);
-    const words = el("span"); words.append(el("div", {}, NAMES[p])); words.append(el("div", { class: "hint", style: "margin:0;font-size:11px" }, WHERE[p]));
+    const words = el("span"); words.append(el("div", {}, NAMES[p])); words.append(el("div", { class: "hint", style: "margin:0;font-size:11px" }, WHERE[p].split("/")[0]));
     lab.append(r, txt, words); $("pk-choices").append(lab);
     r.onchange = () => showGuide(p);
-    const tab = el("button", { class: "gtab", type: "button", role: "tab", "data-p": p });
-    tab.innerHTML = providerBadge(p, 20); tab.append(NAMES[p]);
-    tab.onclick = () => pickProvider(p);
-    $("guide-tabs").append(tab);
   }
   showGuide("gemini");
   // A pasted key in a known format selects its provider.
@@ -705,8 +816,9 @@ function statusOf(k) {
 function actionBtn(label, ic, cls, fn) { const b = el("button", cls ? { class: cls } : {}); withIcon(b, ic, label); b.onclick = fn; return b; }
 async function pkAction(id, what, confirmText) {
   if (confirmText && !confirm(confirmText)) return;
-  try { const r = await call("POST", `/api/provider-keys/${id}/${what}`, {}); if (r.note) alert(r.note); }
-  catch (err) { alert(err.message); }
+  const done = { pause: "Key paused", resume: "Key is in use again", remove: "Key removed", recheck: "The key works again" }[what];
+  try { const r = await call("POST", `/api/provider-keys/${id}/${what}`, {}); toast(r.note || done); }
+  catch (err) { toast(err.message, true); }
   load();
 }
 function renderProviders(d) {
@@ -717,15 +829,15 @@ function renderProviders(d) {
     card.insertAdjacentHTML("afterbegin", providerBadge(p, 34));
     const t = el("div"); t.append(el("div", { class: "t" }, NAMES[p]),
       el("div", { class: "s" }, c.keys ? `${c.keys} shared key${c.keys > 1 ? "s" : ""} from ${c.contributors} user${c.contributors > 1 ? "s" : ""}` : "No shared keys yet"),
-      el("div", { class: "s" }, c.keys ? `${fmtNum(c.requests)} requests · ${fmtNum(c.tokens)} tokens served` : "Be the first to add one"));
-    const how = el("a", { href: "#guide-section" }, "How to get a key →");
-    how.onclick = (e) => { e.preventDefault(); pickProvider(p); $("guide-section").scrollIntoView({ behavior: "smooth", block: "start" }); };
+      el("div", { class: "s" }, c.keys ? `${fmtNum(c.requests)} requests answered` : "Be the first to add one"));
+    const how = el("a", { href: "#add-section" }, "Add one →");
+    how.onclick = (e) => { e.preventDefault(); pickProvider(p); $("add-section").scrollIntoView({ behavior: "smooth", block: "start" }); };
     const line = el("div", { class: "s" }); line.append(how); t.append(line);
     card.append(t); return card;
   }));
   if (!d.encryption_ready) { $("pk-error").textContent = "Adding keys isn't switched on for this server yet."; $("pk-error").hidden = false; $("pk-submit").disabled = true; }
   const tb = $("pk-list"); tb.replaceChildren();
-  if (!d.keys.length) { const tr = el("tr"); tr.append(el("td", { colspan: 7, class: "hint" }, "You haven't added any provider keys yet.")); tb.append(tr); return; }
+  $("mine").hidden = !d.keys.length;
   for (const k of d.keys) {
     const tr = el("tr"); const [stText, stCls] = statusOf(k);
     const prov = el("td"); prov.innerHTML = providerBadge(k.provider, 22); prov.append(" " + NAMES[k.provider] + (k.label ? " · " + k.label : ""));
@@ -735,9 +847,10 @@ function renderProviders(d) {
     if (k.status === "invalid") act.append(actionBtn("Check again", "refresh", "", () => pkAction(k.id, "recheck")));
     else act.append(k.paused ? actionBtn("Resume", "play", "", () => pkAction(k.id, "resume")) : actionBtn("Pause", "pause", "", () => pkAction(k.id, "pause")));
     act.append(actionBtn("Remove", "trash", "danger", () => pkAction(k.id, "remove", `Remove your ${NAMES[k.provider]} key …${k.hint}? It is deleted from the pool.`)));
-    tr.append(prov, el("td", { class: "mono" }, "…" + k.hint), st, el("td", { class: "num" }, fmtNum(k.requests)), el("td", { class: "num" }, fmtNum(k.tokens)), el("td", {}, fmtDate(k.last_used)), act);
+    tr.append(prov, el("td", { class: "mono" }, "…" + k.hint), st, el("td", { class: "num" }, fmtNum(k.requests)), el("td", { class: "num" }, fmtNum(k.tokens)), el("td", { title: fmtDate(k.last_used) }, fmtAgo(k.last_used)), act);
     tb.append(tr);
   }
+  labelCells(tb.closest("table"));
 }
 $("pk-form").onsubmit = async (e) => {
   e.preventDefault();
@@ -753,6 +866,7 @@ $("pk-form").onsubmit = async (e) => {
   finally { $("pk-submit").disabled = false; }
 };
 
+let opened = false; // jump to #account once, after the page has its content
 async function load() {
   if (VIEW === "auth") return;
   if (VIEW === "providers") {
@@ -763,20 +877,27 @@ async function load() {
   try {
     const me = await call("GET", "/api/me");
     if (VIEW === "dashboard") {
-      $("hello").textContent = "Signed in as " + (me.user.name ? me.user.name + " · " : "") + me.user.email;
-      $("no-keys").hidden = me.keys.some((k) => !k.revoked_at);
+      $("hello").textContent = me.user.name ? `Hello, ${me.user.name}` : "";
+      const hasKey = me.keys.some((k) => !k.revoked_at), used = Boolean(me.usage.total.requests);
+      $("start").hidden = hasKey && used;
+      $("st-key").classList.toggle("done", hasKey); $("st-app").classList.toggle("done", used); $("st-req").classList.toggle("done", used);
       if (document.activeElement !== $("display-name")) $("display-name").value = me.user.name || "";
       LIMITS = me.limits || null; renderLimits(LIMITS); renderSessions(me.sessions || 1);
       renderUsage(me.usage); renderByKey(me.keys, me.usage.by_key);
+      if (!opened) { opened = true; openAccount(); }
     } else {
       renderKeys(me.keys, me.usage.by_key, me.limits);
       if ($("newkey").hidden) fillSnippets();
+      if (!opened) { opened = true; if (location.hash === "#how") $("how").scrollIntoView(); }
     }
   } catch (err) {
     if (err.status === 401) location.href = "/login?next=" + encodeURIComponent(PAGE); // session ended
     else console.error(err);
   }
 }
+// The email in the menu links to /dashboard#account.
+function openAccount() { if (location.hash === "#account") { $("settings").open = true; $("account").scrollIntoView(); } }
+window.addEventListener("hashchange", openAccount);
 renderNav();
 setMode(mode);
 load();

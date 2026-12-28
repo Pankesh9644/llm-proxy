@@ -91,7 +91,47 @@
     document.head.append(fav);
   }
 
+  // ---- Small helpers for every page ----
+  // A short message at the bottom of the window.
+  let toastTimer;
+  window.toast = function (text, bad) {
+    let t = document.getElementById("toast");
+    if (!t) { t = document.createElement("div"); t.id = "toast"; t.setAttribute("role", "status"); document.body.append(t); }
+    t.textContent = text; t.className = bad ? "show bad" : "show";
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => (t.className = ""), bad ? 6000 : 2500);
+  };
+  // Makes a button copy getText() and say so.
+  window.copyOnClick = function (button, getText, what) {
+    button.addEventListener("click", async () => {
+      try { await navigator.clipboard.writeText(getText()); window.toast((what || "Text") + " copied"); }
+      catch { window.toast("Couldn't copy. Select the text and copy it yourself.", true); }
+    });
+    return button;
+  };
+  // On narrow screens a <table class="cards"> shows each row as a card; every cell needs its column's name.
+  window.labelCells = function (table) {
+    const names = [...table.tHead.rows[0].cells].map((c) => c.textContent);
+    for (const body of table.tBodies) for (const row of body.rows) [...row.cells].forEach((c, i) => { if (c.colSpan === 1 && names[i]) c.dataset.label = names[i]; });
+  };
+
   const css = `
+    #toast { position: fixed; left: 50%; bottom: 24px; transform: translate(-50%, 20px); opacity: 0; pointer-events: none; z-index: 10; max-width: 90vw;
+             background: #1d1d1b; color: #fff; font: 500 13px/1.4 system-ui, sans-serif; padding: 9px 16px; border-radius: 8px; border: 1px solid rgba(255,255,255,.18); transition: opacity .15s, transform .15s; }
+    #toast.show { opacity: 1; transform: translate(-50%, 0); }
+    #toast.bad { background: #b42318; }
+    :focus-visible { outline: 2px solid var(--accent, var(--info, #2f5fa8)); outline-offset: 2px; }
+    @media (prefers-reduced-motion: reduce) { #toast { transition: none; } }
+    @media (max-width: 700px) {
+      table.cards thead { display: none; }
+      table.cards, table.cards > tbody, table.cards > tbody > tr, table.cards > tbody > tr > td { display: block; width: auto; min-width: 0; }
+      table.cards > tbody > tr { border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; margin-bottom: 10px; }
+      table.cards > tbody > tr > td { border: 0; padding: 4px 0; text-align: left; white-space: normal !important; max-width: none; }
+      table.cards > tbody > tr > td[data-label] { display: flex; justify-content: space-between; gap: 16px; text-align: right; overflow-wrap: anywhere; }
+      table.cards > tbody > tr > td[data-label]::before { content: attr(data-label); color: var(--muted); font: 500 12px/1.6 system-ui, sans-serif; text-align: left; flex: none; }
+      table.cards > tbody > tr > td[data-label]:first-child { display: block; text-align: left; font-weight: 600; }
+      table.cards > tbody > tr > td[data-label]:first-child::before { content: none; }
+      table.cards > tbody > tr > td:empty { display: none; }
+    }
     .nav { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; font: 500 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
     .nav .brand { font-weight: 700; font-size: 14.5px; margin-right: 12px; color: inherit; text-decoration: none; display: inline-flex; align-items: center; gap: 8px; }
     .nav a.link, .nav button, .nav a.btn { display: inline-flex; align-items: center; gap: 6px; }
@@ -103,10 +143,22 @@
     .nav a.link { color: inherit; opacity: .72; text-decoration: none; padding: 5px 10px; border-radius: 6px; }
     .nav a.link:hover { opacity: 1; background: rgba(127,127,127,.14); }
     .nav a.link.active { opacity: 1; background: rgba(127,127,127,.2); }
-    .nav .spacer { flex: 1; }
-    .nav .me { opacity: .7; margin-right: 6px; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .nav .links { display: flex; align-items: center; gap: 4px; flex: 1; min-width: 0; }
+    .nav a.link, .nav button, .nav a.btn { white-space: nowrap; }
+    .nav .me { color: inherit; text-decoration: none; opacity: .8; margin-right: 6px; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .nav button, .nav a.btn { font: inherit; font-size: 12.5px; padding: 4px 11px; border-radius: 6px; border: 1px solid rgba(127,127,127,.35);
                               background: transparent; color: inherit; cursor: pointer; text-decoration: none; }
+    .nav a.me:hover { opacity: 1; text-decoration: underline; }
+    @media (max-width: 700px) {
+      .topnav.nav { padding: 8px 14px 0; }
+      .nav .brand { flex: 1; margin-right: 0; }
+      .nav .links { order: 3; flex: 1 0 100%; overflow-x: auto; scrollbar-width: none; margin-top: 4px; }
+      .nav .links .ico { display: none; }
+      .nav .links a.link { padding: 8px 10px; border-radius: 0; background: none; border-bottom: 2px solid transparent; }
+      .nav .links a.link.active { border-bottom-color: currentColor; }
+      .nav .me span { display: none; }
+      .nav .me { padding: 6px; }
+    }
     .nav a.btn.primary { background: #2f5fa8; border-color: #2f5fa8; color: #fff; }
     @media (prefers-color-scheme: dark) { .nav a.btn.primary { background: #8fb2ee; border-color: #8fb2ee; color: #10203a; } }`;
 
@@ -134,19 +186,16 @@
 
     const brand = document.createElement("a");
     brand.className = "brand"; brand.href = "/"; brand.innerHTML = window.logoSVG(26); brand.append("LLM proxy");
-    const items = [brand];
-    if (!session) {
-      // Session check failed (network error): show the public page only.
-      items.push(link("/logs", "Logs", current, "logs"));
-      nav.replaceChildren(...items);
-      return null;
-    }
-    items.push(link("/logs", "Logs", current, "logs"));
-    if (session.logged_in) items.push(link("/dashboard", "Dashboard", current, "dashboard"), link("/keys", "API keys", current, "keys"), link("/providers", "Provider keys", current, "providers"));
-    if (session.admin) items.push(link("/admin", "Admin", current, "admin"));
-    const spacer = document.createElement("span"); spacer.className = "spacer"; items.push(spacer);
+    const links = document.createElement("div"); links.className = "links";
+    const items = [brand, links];
+    if (session?.logged_in) links.append(link("/dashboard", "Dashboard", current, "dashboard"), link("/keys", "API keys", current, "keys"), link("/providers", "Provider keys", current, "providers"));
+    links.append(link("/logs", "Logs", current, "logs"));
+    if (!session) { nav.replaceChildren(...items); return null; } // session check failed (network error): public page only
+    if (session.admin) links.append(link("/admin", "Admin", current, "admin"));
     if (session.logged_in) {
-      const me = document.createElement("span"); me.className = "me"; me.innerHTML = window.icon("user", 14); me.append(" " + session.email); me.title = session.email;
+      const me = document.createElement("a"); me.className = "me"; me.href = "/dashboard#account"; me.title = "Account settings (" + session.email + ")"; me.setAttribute("aria-label", me.title);
+      const mail = document.createElement("span"); mail.textContent = " " + session.email;
+      me.innerHTML = window.icon("user", 14); me.append(mail);
       const out = document.createElement("button"); window.withIcon(out, "logout", "Log out");
       out.onclick = async () => {
         await fetch("/auth/logout", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: "{}" }).catch(() => {});
@@ -155,10 +204,15 @@
       items.push(me, out);
     } else {
       const login = document.createElement("a"); login.className = "btn"; login.href = "/login"; window.withIcon(login, "login", "Log in");
-      const signup = document.createElement("a"); signup.className = "btn primary"; signup.href = "/signup"; signup.textContent = "Sign up";
-      items.push(login, signup);
+      items.push(login);
+      if (!session.admin) { // an admin without an account came in with the master key
+        const signup = document.createElement("a"); signup.className = "btn primary"; signup.href = "/signup"; signup.textContent = "Sign up";
+        items.push(signup);
+      }
     }
     nav.replaceChildren(...items);
+    const active = links.querySelector(".active"); // narrow screens: the links scroll sideways
+    if (active) links.scrollLeft = active.offsetLeft - links.offsetLeft - 40;
     return session;
   };
 })();

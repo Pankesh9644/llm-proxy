@@ -26,7 +26,7 @@ These are the models set in `cloudflare-worker/wrangler.toml`; see [Change a mod
 - **Clear error when everything is out.** If no provider is left, you get HTTP 429 with `"code": "credit_limit"` and a `Retry-After` header.
 - **Request cleanup for Gemini.** Fields Gemini rejects (for example `thinking`, `seed`, penalties) are dropped or translated. Tool calls get the thought signature Gemini 3 requires, which LangChain clients drop.
 - **Daily model check.** Once a day (00:30 UTC) every model gets one tiny request, because free models get retired without notice. `/admin` shows which ones stopped working and since when, and **Check models now** runs it at once. It only reports: requests keep falling back as usual.
-- **Logs and dashboard.** `/logs` is a live, terminal-style log written in plain English ("Answered by Gemini · 1.3s · 9,038 tokens", "OpenRouter paused for 60 min: daily limit reached"), with a switch to the raw lines. `/admin` shows totals for the last 24 hours, requests per hour, provider status, routing order and recent problems.
+- **Logs and dashboard.** `/logs` is a live log written in plain English ("Answered by Gemini · 1.3s · 9,038 tokens", "OpenRouter paused for 60 min: daily limit reached"), with quick filters (answered, problems, your own) and a switch to the raw lines. `/admin` shows what needs attention now on top, then totals for the last 24 hours, requests per hour, provider status, routing order and recent problems.
 
 ## Pages and access
 
@@ -47,8 +47,8 @@ These are the models set in `cloudflare-worker/wrangler.toml`; see [Change a mod
   ```sh
   npx wrangler secret put ADMIN_EMAILS   # your own email
   ```
-  Then log in to `/admin` with the master key and click **Make admin** next to your account. (Accounts that already existed with an `ADMIN_EMAILS` email when this rule was added were made admins once, automatically.)
-- **Other admins:** they sign up first; then the owner, or anyone using the master key, clicks **Make admin** next to their account on `/admin`. **Remove admin** takes it away. Other admins can't make or remove admins, or disable an admin.
+  Then log in to `/admin` with the master key and click **Manage** next to your account, then **Make admin**. (Accounts that already existed with an `ADMIN_EMAILS` email when this rule was added were made admins once, automatically.)
+- **Other admins:** they sign up first; then the owner, or anyone using the master key, clicks **Manage** next to their account on `/admin`, then **Make admin**. **Remove admin** takes it away. Other admins can't make or remove admins, or disable an admin.
 - Requests made with the master key are counted as the owner's (shown as "Master key" in their usage by key), so there is no separate owner row on `/admin`. The owner is never limited, is always an admin, and can't be disabled.
 
 ## User accounts
@@ -65,7 +65,7 @@ These are the models set in `cloudflare-worker/wrangler.toml`; see [Change a mod
 Limits apply to `/v1/chat/completions` and `/v1/embeddings` for users' own keys (`sk-llm-…`). The master key and admins are never limited, including by limits set on an admin's own keys.
 
 - **Defaults** are `DEFAULT_DAILY_TOKENS` and `DEFAULT_RPM` in `cloudflare-worker/wrangler.toml` (`0` = no limit). Change them and deploy.
-- **Per user:** on `/admin`, **Limits** next to a user sets their own values. Empty means the default and `0` means no limit. The change takes effect within 10 seconds.
+- **Per user:** on `/admin`, **Manage** next to a user sets their own limits. Empty means the default and `0` means no limit. The change takes effect within 10 seconds.
 - **Over a limit**, the request gets HTTP 429 in OpenAI's error format, and `/logs` shows "Request refused". The headers are:
   - daily limit: `Retry-After` (seconds to 00:00 UTC) and `x-should-retry: false`, so OpenAI SDKs and LangChain stop retrying;
   - per-minute limit: `Retry-After` of a few seconds, so clients retry by themselves.
@@ -91,7 +91,7 @@ Users can add their own provider API keys at `/providers`. Every key in the pool
 
 - **Checked first.** A key is tested with one call to its provider before it is saved. Wrong keys are refused; a key whose account has no credits is accepted with a note.
 - **Encrypted.** Keys are stored with AES-GCM using the `KEY_SECRET` Worker secret (`openssl rand -base64 32`, then `npx wrangler secret put KEY_SECRET`). Only the last 4 characters are shown again. Keep a copy of `KEY_SECRET`: without it, stored keys can't be read and must be added again.
-- **Per-key fallback.** Requests rotate over a provider's keys. A key that is out of credits, rate-limited or rejected is skipped until it should work again, and the next key of the same provider is tried (up to 3) before moving to the next provider. A key the provider rejects as invalid is marked "rejected"; its owner can fix it at the provider and click "Check again", which puts it back in use at once. A provider refusing one prompt (moderation) doesn't block the key. After replacing an owner key in the Worker secrets, click **Reset** on that provider's card on `/admin`; otherwise a rejected key is skipped for up to 6 hours.
+- **Per-key fallback.** Requests rotate over a provider's keys. A key that is out of credits, rate-limited or rejected is skipped until it should work again, and the next key of the same provider is tried (up to 3) before moving to the next provider. A key the provider rejects as invalid is marked "rejected"; its owner can fix it at the provider and click "Check again", which puts it back in use at once. A provider refusing one prompt (moderation) doesn't block the key. After replacing an owner key in the Worker secrets, click **Try again now** on that provider's card on `/admin`; otherwise a rejected key is skipped for up to 6 hours.
 - **Credit.** Each key shows how many requests and tokens it has served. Owners can pause or remove their keys; admins can pause any key at `/admin`.
 - **Use free-tier keys.** On a paid account, other people's requests would cost the key's owner money; the page warns about this.
 - **How to get a key.** `/providers` has step-by-step instructions for each provider, the same as [Get the free API keys](#get-the-free-api-keys) (sign-up link, where the key is, what it starts with, free-tier notes). Pasting a key in a known format (`AIza…` Gemini, `gsk_…` Groq, `sk-or-…` OpenRouter) selects its provider.
@@ -120,7 +120,7 @@ Each provider's model is in `cloudflare-worker/wrangler.toml`, under `[vars.MODE
 | `last_for` | What it does unreliably, so it is tried last for it: `"tools"`, `"json"` |
 | `extra` | Fields added to every request to it |
 
-Check all of them when you change `model`, because they describe the model. A mistake here is shown on `/admin` under the routing order. Changing `[vars.MODELS.embed]` gives vectors that don't match the ones clients have already stored.
+Check all of them when you change `model`, because they describe the model. A mistake here is shown at the top of `/admin`. Changing `[vars.MODELS.embed]` gives vectors that don't match the ones clients have already stored.
 
 ## Get the free API keys
 
@@ -257,7 +257,7 @@ In any app with an "OpenAI Compatible" provider setting, use the proxy URL as th
 
 - Keys live only in Worker secrets and, for local testing, in `cloudflare-worker/.dev.vars` (git-ignored). Keep a copy of `KEY_SECRET`: without it the shared provider keys can't be decrypted.
 - A deployed Worker is reachable by anyone who has the URL, so use a long random master key, for example from `openssl rand -hex 24`.
-- Users change their password, and log out their other browsers, under **Password and sessions** on `/dashboard`; changing the password logs out every other session. There is no email, so a forgotten password is reset by an admin: **Reset password** on `/admin` gives a temporary password to pass on privately (only the owner can reset an admin's). Sessions last 30 days.
+- Users change their password, and log out their other browsers, under **Account settings** on `/dashboard`; changing the password logs out every other session. There is no email, so a forgotten password is reset by an admin: **Manage → Reset password** on `/admin` gives a temporary password to pass on privately (only the owner can reset an admin's). Sessions last 30 days.
 - Every response carries security headers: pages get a Content-Security-Policy where only scripts with that response's nonce run (plus Turnstile, loaded by them) and no other site can frame them; all responses get `nosniff`, `Referrer-Policy`, HSTS and `X-Frame-Options: DENY`.
 - Wrong keys are counted per IP (API keys, the master key on `/v1`, and the master key on `/admin`). After 20 *different* wrong keys in 15 minutes, every key from that IP is refused with 429 until the 15 minutes pass, even the right one, so keys can't be guessed by trying. The same wrong key sent again (an old saved password, a client not updated yet) counts once, so it can't lock you out. Logging in with an account isn't affected.
 - Free tiers change their models and limits often. If a provider starts returning 404 for its model, change its model in `wrangler.toml` ([Change a model](#change-a-model)).

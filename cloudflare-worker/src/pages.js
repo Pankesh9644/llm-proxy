@@ -3,9 +3,16 @@
 import LOGS_HTML from "../../pages/logs.html"; // imported as text (see wrangler.toml)
 import DASHBOARD_HTML from "../../pages/dashboard.html";
 import APP_HTML from "./app.html";
-import { page, redirect } from "./http.js";
+import NAV_JS from "../../pages/nav.js";
+import FRIENDLY_JS from "../../pages/friendly.js";
+import { page as htmlPage, redirect } from "./http.js";
 import { viewer } from "./auth.js";
 import { KEY_BLOCK_SECONDS, turnstileSiteKey } from "./accounts.js";
+
+// The shared scripts go inside the page. As separate requests, a page and its scripts could come from two
+// different versions for a minute after a deploy, and the page would break.
+const SCRIPTS = { nav: NAV_JS, friendly: FRIENDLY_JS };
+const page = (html, ...rest) => htmlPage(html.replace(/<script src="\/logs\/(nav|friendly)\.js"><\/script>/g, (_, name) => `<script>\n${SCRIPTS[name]}</script>`), ...rest);
 
 function nextPath(url) {
   const n = url.searchParams.get("next") || "";

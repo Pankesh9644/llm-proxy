@@ -3,35 +3,36 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>LLM proxy · dashboard</title>
+<title>Admin · LLM proxy</title>
 <style>
   :root {
     --bg: #f7f7f5; --panel: #ffffff; --text: #1d1d1b; --muted: #6b6b66; --line: #e4e4df; --grid: #eeeeea;
     --ok: #1f7a4d; --ok-bg: #e6f4ec; --fail: #b42318; --fail-bg: #fdecea; --warn: #9a6700; --warn-bg: #fff4d6;
-    --info: #2f5fa8; --info-bg: #e8eefb; --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --accent: #2f5fa8; --accent-text: #fff; --info: #2f5fa8; --info-bg: #e8eefb; --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   }
   @media (prefers-color-scheme: dark) {
     :root {
       --bg: #141413; --panel: #1d1d1b; --text: #ecece8; --muted: #9a9a93; --line: #2e2e2b; --grid: #262624;
       --ok: #5cc48d; --ok-bg: #16301f; --fail: #f2837a; --fail-bg: #3a1a17; --warn: #e8b84a; --warn-bg: #352a10;
-      --info: #8fb2ee; --info-bg: #1a2640;
+      --accent: #8fb2ee; --accent-text: #10203a; --info: #8fb2ee; --info-bg: #1a2640;
     }
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
   .topnav { padding: 10px 24px; background: var(--panel); border-bottom: 1px solid var(--line); }
-  header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 12px; padding: 20px 24px 8px; }
-  h1 { font-size: 18px; margin: 0; font-weight: 600; }
+  header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; padding: 24px 24px 8px; max-width: 1288px; margin: 0 auto; }
+  h1 { font-size: 20px; margin: 0; font-weight: 600; }
   .sub { color: var(--muted); font-size: 13px; }
   a { color: var(--info); text-decoration: none; }
   a:hover { text-decoration: underline; }
   .right { margin-left: auto; }
   /* minmax(0, 1fr): the column is never wider than the window; wide tables scroll inside .scroll-x instead of widening the page */
-  main { padding: 8px 24px 32px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  main { padding: 8px 24px 32px; max-width: 1288px; margin: 0 auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
   main > *, .two > * { min-width: 0; }
   .two > section { overflow-x: auto; }
   section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
-  h2 { font-size: 13px; font-weight: 600; color: var(--muted); margin: 0 0 10px; text-transform: uppercase; letter-spacing: .04em; }
+  h2 { font-size: 15px; font-weight: 600; margin: 0 0 10px; }
+  h2 .ico { color: var(--accent); }
   .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 16px; }
   .tile { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 16px; }
   .tile .label { font-size: 12px; color: var(--muted); }
@@ -81,7 +82,7 @@
   #users td.over { color: var(--fail); font-weight: 600; }
   .shared-cap { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 4px 0 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; font-size: 13px; }
   .shared-cap .bar { flex: 1 1 160px; max-width: 280px; height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
-  .shared-cap .bar > div { height: 100%; background: var(--accent, #6d5efc); }
+  .shared-cap .bar > div { height: 100%; background: var(--accent); }
   .shared-cap.full .bar > div { background: var(--fail); }
   .shared-cap.full strong { color: var(--fail); }
   .shared-cap button { font: inherit; font-size: 12px; padding: 3px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); cursor: pointer; }
@@ -95,15 +96,29 @@
   #users table.sub tr.revoked td { color: var(--muted); }
   #users .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
   #users .tag { font-size: 11px; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); margin-left: 6px; }
-  #limits-dlg, #shared-dlg { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--text); padding: 18px 20px; max-width: 420px; }
-  #limits-dlg::backdrop, #shared-dlg::backdrop { background: rgba(0,0,0,.35); }
-  #limits-dlg h3, #shared-dlg h3 { margin: 0 0 4px; font-size: 16px; }
-  #limits-dlg label, #shared-dlg label { display: block; font-size: 13px; margin-top: 12px; }
-  #limits-dlg input, #shared-dlg input { font: inherit; width: 100%; box-sizing: border-box; margin-top: 4px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg, var(--panel)); color: var(--text); }
-  #limits-dlg .hint, #shared-dlg .hint { font-size: 12px; color: var(--muted); }
-  #limits-dlg .btns, #shared-dlg .btns { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; }
-  #limits-dlg button, #shared-dlg button { font: inherit; font-size: 13px; padding: 5px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); cursor: pointer; }
-  #limits-dlg button.primary, #shared-dlg button.primary { background: var(--accent, #6d5efc); border-color: transparent; color: #fff; }
+  #user-dlg, #shared-dlg { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--text); padding: 18px 20px; max-width: 420px; }
+  #user-dlg::backdrop, #shared-dlg::backdrop { background: rgba(0,0,0,.35); }
+  #user-dlg h3, #shared-dlg h3 { margin: 0 0 4px; font-size: 16px; }
+  #user-dlg label, #shared-dlg label { display: block; font-size: 13px; margin-top: 12px; }
+  #user-dlg input, #shared-dlg input { font: inherit; width: 100%; box-sizing: border-box; margin-top: 4px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg, var(--panel)); color: var(--text); }
+  #user-dlg .hint, #shared-dlg .hint { font-size: 12px; color: var(--muted); }
+  #user-dlg .btns, #shared-dlg .btns { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; }
+  #user-dlg button, #shared-dlg button { font: inherit; font-size: 13px; padding: 5px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); cursor: pointer; }
+  #user-dlg button.primary, #shared-dlg button.primary { background: var(--accent); border-color: transparent; color: var(--accent-text); }
+  #user-dlg { width: min(440px, 92vw); }
+  #user-dlg .acts { display: grid; gap: 8px; margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
+  #user-dlg .acts > div { display: flex; gap: 12px; align-items: center; justify-content: space-between; font-size: 13px; }
+  #user-dlg .acts small { display: block; color: var(--muted); font-size: 12px; }
+  #user-dlg .acts button { flex: none; }
+  .alerts { display: grid; gap: 8px; }
+  .alert { display: flex; gap: 10px; align-items: baseline; padding: 10px 14px; border-radius: 8px; font-size: 13.5px; background: var(--ok-bg); }
+  .alert .ico { color: var(--ok); vertical-align: -2px; }
+  .alert.bad { background: var(--fail-bg); } .alert.bad .ico { color: var(--fail); }
+  .alert.warn { background: var(--warn-bg); } .alert.warn .ico { color: var(--warn); }
+  .alert small { display: block; color: var(--muted); font-size: 12.5px; }
+  .prov dl { display: grid; grid-template-columns: max-content 1fr; gap: 3px 12px; margin: 8px 0 0; font-size: 12.5px; }
+  .prov dt { color: var(--muted); } .prov dd { margin: 0; text-align: right; }
+  .prov dd.bad { color: var(--fail); }
   #pool td, #pool th { white-space: nowrap; }
   #pool td.err { white-space: normal; max-width: 320px; color: var(--muted); font-size: 12px; }
   .prov button { margin-top: 8px; }
@@ -113,14 +128,27 @@
   h2 .ico { vertical-align: -2px; margin-right: 2px; }
   .prov .name .pname { display: inline-flex; align-items: center; gap: 8px; }
   summary { cursor: pointer; color: var(--muted); }
+  .more { margin: 10px 0 0; font-size: 13px; }
+  @media (max-width: 700px) {
+    header { padding: 16px 14px 4px; } main { padding: 8px 14px 32px; } section { padding: 14px; }
+    .tiles { grid-template-columns: 1fr 1fr; gap: 8px; } .tile { padding: 10px 12px; } .tile .value { font-size: 20px; }
+    .two { grid-template-columns: minmax(0, 1fr); }
+    .controls-row input { width: 100%; font-size: 16px; }
+    #user-dlg input, #shared-dlg input { font-size: 16px; }
+    #users button, #pool button, .prov button, .health button, .shared-cap button { min-height: 34px; padding: 5px 12px; font-size: 13px; }
+    #users td.lim small, #users .who small { font-weight: 400; }
+    #users tr.keys-row > td { overflow-x: auto; padding: 4px 0; background: none; }
+    #users table.sub td, #users table.sub th { white-space: nowrap; }
+  }
 </style>
 </head>
 <body>
 <nav id="nav" data-current="admin" class="topnav"></nav>
 <header>
-  <h1>Proxy overview</h1><span class="sub" id="where"></span><span class="sub" id="sub">loading…</span>
+  <h1>Admin</h1><span class="sub" id="sub">loading…</span>
 </header>
 <main>
+  <div class="alerts" id="alerts" role="status"></div>
   <div class="tiles" id="tiles"></div>
 
   <section>
@@ -128,6 +156,12 @@
     <div class="legend"><span><span class="key" style="background:var(--ok)"></span>Answered</span><span><span class="key" style="background:var(--fail)"></span>Provider errors</span></div>
     <div class="chart-wrap"><svg id="chart" role="img" aria-label="Requests per hour"></svg><div class="tip" id="tip"></div></div>
     <details><summary>Show as table</summary><table id="hourly-table"><thead><tr><th>Hour</th><th class="num">Answered</th><th class="num">Failed</th><th class="num">Tokens</th></tr></thead><tbody></tbody></table></details>
+  </section>
+
+  <section>
+    <h2 data-icon="server">Providers</h2>
+    <div class="providers" id="providers"></div>
+    <div class="health"><span id="health"></span><button id="health-now" type="button">Check models now</button></div>
   </section>
 
   <section id="users-section" hidden>
@@ -138,24 +172,26 @@
       <input type="search" id="user-q" placeholder="Search email or name">
     </div>
     <div class="scroll-x">
-    <table id="users"><thead><tr>
-      <th>User</th><th>Joined</th><th class="num">Keys</th><th>Last used</th>
-      <th class="num">Tokens today</th><th class="num">Daily limit</th><th class="num">Per minute</th><th class="num">Tokens 7 days</th><th class="num">Tokens 30 days</th><th class="num">Answered 30 days</th><th class="num">Errors 30 days</th><th class="num">Tokens all time</th><th></th>
+    <table id="users" class="cards"><thead><tr>
+      <th>User</th><th class="num">API keys</th><th>Last used</th><th class="num">Tokens today</th><th class="num">Limits</th><th class="num">Tokens, 7 days</th><th class="num">Tokens, 30 days</th><th class="num">Tokens, all time</th><th></th>
     </tr></thead><tbody></tbody></table>
     </div>
     <p class="sub" id="limits-note"></p>
   </section>
 
-  <dialog id="limits-dlg">
+  <dialog id="user-dlg">
     <form method="dialog" id="limits-form">
-      <h3>Traffic limits</h3>
-      <div class="hint" id="limits-who"></div>
-      <label>Tokens per day (UTC)<input id="lim-tokens" inputmode="numeric" placeholder="default"></label>
-      <label>Requests per minute<input id="lim-rpm" inputmode="numeric" placeholder="default"></label>
-      <p class="hint">Leave empty to use the default. 0 = no limit. Takes effect within 10 seconds.</p>
+      <h3 id="limits-who"></h3>
+      <div class="hint" id="limits-free"></div>
+      <div id="limits-fields">
+        <label>Tokens per day<input id="lim-tokens" inputmode="numeric" placeholder="default"></label>
+        <label>Requests per minute<input id="lim-rpm" inputmode="numeric" placeholder="default"></label>
+        <p class="hint">Leave empty to use the default. 0 = no limit. "2m" and "500k" work too. Takes effect within 10 seconds.</p>
+      </div>
       <div class="hint" id="limits-err" style="color:var(--fail)"></div>
-      <div class="btns"><button value="cancel" formnovalidate>Cancel</button><button value="save" class="primary" id="lim-save">Save</button></div>
+      <div class="btns"><button value="cancel" formnovalidate>Close</button><button value="save" class="primary" id="lim-save">Save limits</button></div>
     </form>
+    <div class="acts" id="user-acts"></div>
   </dialog>
 
   <dialog id="shared-dlg">
@@ -173,16 +209,10 @@
     <h2 data-icon="plug">Shared provider keys</h2>
     <div class="controls-row"><span class="sub" id="pool-sub"></span></div>
     <div class="scroll-x">
-    <table id="pool"><thead><tr>
+    <table id="pool" class="cards"><thead><tr>
       <th>Provider</th><th>Key</th><th>Added by</th><th>Status</th><th class="num">Requests</th><th class="num">Tokens</th><th>Last used</th><th>Last error</th><th></th>
     </tr></thead><tbody></tbody></table>
     </div>
-  </section>
-
-  <section>
-    <h2 data-icon="server">Providers</h2>
-    <div class="providers" id="providers"></div>
-    <div class="health"><span id="health"></span><button id="health-now" type="button">Check models now</button></div>
   </section>
 
   <div class="two">
@@ -200,7 +230,8 @@
 
   <section>
     <h2 data-icon="alert">Recent problems</h2>
-    <table><thead><tr><th>Time</th><th>Event</th><th>Provider</th><th>What happened</th></tr></thead><tbody id="problems"></tbody></table>
+    <table class="cards"><thead><tr><th>What happened</th><th class="num">Times</th><th>Last seen</th></tr></thead><tbody id="problems"></tbody></table>
+    <p class="more"><a href="/logs?show=problems">See every line in the logs →</a></p>
   </section>
 </main>
 <script src="/logs/nav.js"></script>
@@ -223,6 +254,9 @@ function sv(tag, attrs = {}, text) {
 const fmtNum = (n) => (n == null ? "—" : Number(n).toLocaleString());
 const fmtTime = (ts) => new Date(ts).toLocaleString(undefined, { month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" });
 const fmtHour = (ts) => new Date(ts).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+// 2.17M; the full number is in the tooltip
+const short = (v) => (v >= 1e6 ? +(v / 1e6).toFixed(v < 1e7 ? 2 : 1) + "M" : v >= 1e4 ? +(v / 1e3).toFixed(1) + "K" : fmtNum(v));
+const numCell = (v) => el("td", { class: "num", title: fmtNum(v || 0) }, short(v || 0));
 async function api(path) {
   const res = await fetch(path, { credentials: "same-origin" });
   if (!res.ok) throw new Error(path + " " + res.status);
@@ -235,9 +269,9 @@ function tiles(sum) {
   const attempts = t.ok + t.failed;
   const items = [
     ["Answered", fmtNum(t.ok), "last 24 hours"],
-    ["Provider errors", fmtNum(t.failed), "the next provider in the chain was tried"],
+    ["Provider errors", fmtNum(t.failed), "passed on to the next provider"],
     ["Success rate", attempts ? Math.round((t.ok / attempts) * 100) + "%" : "—", "answered ÷ all provider attempts"],
-    ["Tokens", fmtNum(t.tin + t.tout), fmtNum(t.tin) + " in · " + fmtNum(t.tout) + " out"],
+    ["Tokens", short(t.tin + t.tout), short(t.tin) + " in · " + short(t.tout) + " out"],
     ["Avg response", t.ok ? (t.time / t.ok).toFixed(2) + "s" : "—", "answered requests"],
   ];
   $("tiles").replaceChildren(...items.map(([label, value, note]) => {
@@ -280,7 +314,7 @@ function chart(hours) {
       const bottom = b.ok ? okTop - 2 : base;
       if (bottom > failTop) g.append(sv("path", { d: barPath(x, failTop, bw, bottom - failTop, true), fill: "var(--fail)" }));
     }
-    if (i % 3 === 0 || i === buckets.length - 1) svg.append(sv("text", { class: "axis", x: x + bw / 2, y: H - 6, "text-anchor": "middle" }, fmtHour(b.start)));
+    if (i % (W < 560 ? 6 : 3) === 0 || (W >= 560 && i === buckets.length - 1)) svg.append(sv("text", { class: "axis", x: x + bw / 2, y: H - 6, "text-anchor": "middle" }, fmtHour(b.start)));
     const hit = sv("rect", { class: "hit", x: padL + i * slot, y: padT, width: slot, height: H - padT - padB });
     hit.addEventListener("mousemove", (e) => {
       tip.replaceChildren(el("div", {}, fmtHour(b.start) + " – " + fmtHour(b.start + 3600e3)));
@@ -307,26 +341,36 @@ function barPath(x, y, w, h, roundTop) {
   return `M${x},${y + h} V${y + r} Q${x},${y} ${x + r},${y} H${x + w - r} Q${x + w},${y} ${x + w},${y + r} V${y + h} Z`;
 }
 
-// The last model check (daily, or "Check models now") for one model.
-function healthText(h) {
-  if (h.state === "ok") return "model check: works";
-  const since = h.broken_since ? ` since ${fmtTime(h.broken_since)}` : "";
-  return h.state === "broken" ? `model check: NOT working${since} (${h.reason})` : `model check: couldn't check (${h.reason})${since ? `, not working${since}` : ""}`;
+// The strip on top: everything that needs attention now, or one line saying all is well.
+const seen = { status: null, users: null, pool: null };
+const modelOf = (s, n) => (n === "embed" ? s.embeddings?.model : s.providers[n]?.model);
+function alerts() {
+  const { status: s, users: u, pool: p } = seen, out = [];
+  if (!s) return;
+  const add = (kind, text, more) => out.push([kind, text, more]);
+  for (const c of s.config_problems || []) add("bad", "Problem in wrangler.toml: " + c);
+  for (const [n, r] of Object.entries(s.health?.results || {})) if (r.broken_since && r.model === modelOf(s, n)) // not for an older model
+    add("bad", `${nice(n)}: model ${r.model} stopped working`, `Since ${fmtTime(r.broken_since)}: ${r.reason}. Put another model in wrangler.toml.`);
+  for (const [n, v] of Object.entries(s.providers)) if (v.key_set && !v.available) add("warn", `${nice(n)} is paused: ${v.reason}`, `Other providers answer meanwhile.${v.back_in ? ` It is tried again in ${v.back_in}.` : ""}`);
+  if (u?.shared?.tokens_day && u.shared.used_today >= u.shared.tokens_day) add("bad", "The shared daily cap is used up", "Every user except admins gets a 429 error until 00:00 UTC. You can raise the cap under Users.");
+  const rejected = (p?.keys || []).filter((k) => k.status === "invalid" && !k.paused).length;
+  if (rejected) add("warn", `${rejected} shared provider key${rejected === 1 ? " was" : "s were"} rejected`, "Not used until the user who added it fixes it. See Shared provider keys.");
+  if (!out.length) add("ok", "Everything is working");
+  $("alerts").replaceChildren(...out.map(([kind, text, more]) => {
+    const a = el("div", { class: "alert " + kind }); a.innerHTML = icon(kind === "ok" ? "check" : "alert");
+    const t = el("div"); t.append(el("strong", {}, text)); if (more) t.append(el("small", {}, more));
+    a.append(t); return a;
+  }));
 }
 function health(s) {
-  const box = $("health"), h = s.health;
-  if (!h) { box.replaceChildren("Models are checked once a day; no check has run yet."); return; }
-  const current = { ...Object.fromEntries(Object.entries(s.providers).map(([n, p]) => [n, p.model])), embed: s.embeddings?.model };
-  const bad = Object.entries(h.results).filter(([n, r]) => r.broken_since && r.model === current[n]);
-  box.replaceChildren(`Models checked ${fmtAgo(h.at)}. `, ...(bad.length
-    ? bad.map(([n, r]) => el("div", { class: "bad", title: r.detail || "" }, `${nice(n)}: ${r.model} is not working since ${fmtTime(r.broken_since)} (${r.reason}). Change it in wrangler.toml.`))
-    : ["No broken models."]));
+  $("health").textContent = s.health ? `Every model was tested ${fmtAgo(s.health.at)} (this happens once a day).` : "Models are tested once a day; no test has run yet.";
 }
 $("health-now").onclick = async (e) => {
   const b = e.target; b.disabled = true; b.textContent = "Checking…";
   try {
     const res = await fetch("/logs/api/health", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: "{}" });
-    if (!res.ok) alert("Could not check the models (" + res.status + ")");
+    if (!res.ok) toast("Could not check the models (" + res.status + ")", true);
+  else toast("Models checked");
   } finally { b.disabled = false; b.textContent = "Check models now"; load(); }
 };
 
@@ -336,25 +380,25 @@ function providers(s) {
     const head = el("div", { class: "name" });
     const pname = el("span", { class: "pname" }); pname.innerHTML = providerBadge(name, 22); pname.append(nice(name)); head.append(pname);
     const h = s.health?.results?.[name]?.model === p.model ? s.health.results[name] : null; // not for an older model
-    const [badge, cls] = h?.broken_since ? ["✗ model not working", "b-FAIL"] : p.available ? ["✓ available", "b-OK"] : ["⏸ out", "b-OUT"];
+    const [badge, cls] = h?.broken_since ? ["not working", "b-FAIL"] : p.available ? ["available", "b-OK"] : p.key_set ? ["paused", "b-OUT"] : ["not set up", "b-OUT"];
     head.append(el("span", { class: "badge " + cls }, badge));
     card.append(head, el("div", { class: "model" }, p.model || "—"));
-    const bits = [];
-    if (!p.model) bits.push("no model set in wrangler.toml");
-    if (p.built_in) bits.push(p.key_set ? "built in, no key · 10,000 free neurons a day" : "AI binding not set");
-    else if (!p.key_set) bits.push("API key not set");
-    if (p.keys != null && !p.built_in) bits.push(`${p.keys} key${p.keys === 1 ? "" : "s"}${p.shared_keys ? ` (${p.shared_keys} shared)` : ""}, ${p.keys_available} available`);
-    if (!p.available) bits.push(p.reason + (p.back_in ? ", back in " + p.back_in : ""));
-    if (p.reads) bits.push("reads " + ["text", ...p.reads.map((k) => ({ image: "images", audio: "audio", file: "PDFs" })[k] || k)].join(", "));
-    if (p.requests_left != null) bits.push(p.requests_left + " requests left");
-    if (p.tokens_left_this_minute != null) bits.push(p.tokens_left_this_minute + " tokens left this minute");
-    if (h) bits.push(healthText(h));
-    if (bits.length) card.append(el("div", { class: "detail" }, bits.join(" · ")));
+    const dl = el("dl"), row = (k, v, bad) => dl.append(el("dt", {}, k), el("dd", bad ? { class: "bad" } : {}, v));
+    if (!p.model) row("Model", "none in wrangler.toml", true);
+    if (p.built_in) row("Key", p.key_set ? "built in, not needed" : "AI binding not set", !p.key_set);
+    else if (!p.key_set) row("Key", "not set");
+    else if (p.keys != null) row("Keys ready", `${p.keys_available} of ${p.keys}${p.shared_keys ? ` (${p.shared_keys} shared)` : ""}`, !p.keys_available);
+    if (!p.available && p.key_set) row("Paused", p.reason + (p.back_in ? ", back in " + p.back_in : ""));
+    if (p.reads) row("Reads", ["text", ...p.reads.map((k) => ({ image: "images", audio: "audio", file: "PDFs" })[k] || k)].join(", "));
+    if (p.requests_left != null) row("Requests left", fmtNum(p.requests_left));
+    if (p.tokens_left_this_minute != null) row("Tokens left this minute", fmtNum(p.tokens_left_this_minute));
+    if (h) row("Model test", h.state === "ok" ? "works" : h.state === "broken" ? `failed: ${h.reason}` : `couldn't test: ${h.reason}`, h.state === "broken");
+    if (dl.childElementCount) card.append(dl);
     if (p.key_set && (!p.available || p.keys_available < p.keys)) {
-      const b = el("button", { title: "Try it again now, for example after replacing its key" }, "Reset");
+      const b = el("button", { title: "Use it again now instead of waiting, for example after replacing its key" }, "Try again now");
       b.onclick = async () => {
         const res = await fetch("/logs/api/providers/" + name + "/reset", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: "{}" });
-        if (!res.ok) alert("Could not reset the provider (" + res.status + ")");
+        if (!res.ok) toast("Could not reset the provider (" + res.status + ")", true);
         load();
       };
       card.append(b);
@@ -373,8 +417,7 @@ function chain(label, names) {
 }
 function routing(s) {
   const box = $("routing");
-  box.replaceChildren(chain("Default order (a picked provider moves to the front)", s.default_order));
-  if (s.config_problems?.length) box.prepend(el("div", { class: "err" }, "Problems in wrangler.toml: " + s.config_problems.join("; ")));
+  box.replaceChildren(chain("Usual order (a provider the app asks for goes first)", s.default_order));
   const tiers = s.auto_tiers || {};
   const sizes = { small: "auto-chat, small requests", medium: "auto-chat, medium requests", large: "auto-chat, large requests" };
   for (const [tier, names] of Object.entries(tiers)) box.append(chain(sizes[tier] || "auto-chat, " + tier, names));
@@ -393,19 +436,25 @@ function summary(rows) {
   }
 }
 
+// The same problem often repeats: one row for each, with a count.
 function problems(rows) {
-  const bad = rows.filter((r) => ["FAIL", "OUT", "LIMIT"].includes(r.level)).slice(0, 15);
-  const tb = $("problems");
-  tb.replaceChildren();
-  if (!bad.length) { const tr = el("tr"); tr.append(el("td", { colspan: 4, class: "empty" }, "No failures in the recent log.")); tb.append(tr); return; }
-  for (const r of bad) {
-    const tr = el("tr");
-    const lv = el("td"); lv.append(el("span", { class: "badge b-" + r.level }, r.level));
-    let text; try { text = friendly(r); } catch { text = r.message; }
-    const msg = el("td", { class: "msg", title: r.message }, (ICON[r.level] || "") + " " + text);
-    tr.append(el("td", {}, fmtTime(r.ts)), lv, el("td", {}, r.provider ? nice(r.provider) : ""), msg);
-    tb.append(tr);
+  const groups = new Map();
+  for (const r of rows) {
+    if (!["FAIL", "OUT", "LIMIT"].includes(r.level)) continue;
+    let text; try { text = describe(r); } catch { text = r.message; }
+    text = text.replace(/ after [\d.]+s(?= |$)/, "");
+    const id = r.level + text.replace(/\d+/g, "#"), g = groups.get(id);
+    if (!g) groups.set(id, { text, n: 1, ts: r.ts, message: r.message });
+    else { g.n++; if (r.ts > g.ts) Object.assign(g, { text, ts: r.ts, message: r.message }); }
   }
+  const list = [...groups.values()].sort((a, b) => b.ts - a.ts).slice(0, 10), tb = $("problems");
+  if (!list.length) { const tr = el("tr"); tr.append(el("td", { colspan: 3, class: "empty" }, "No problems in the recent log.")); tb.replaceChildren(tr); return; }
+  tb.replaceChildren(...list.map((g) => {
+    const tr = el("tr");
+    tr.append(el("td", { class: "msg", title: g.message }, g.text), el("td", { class: "num" }, fmtNum(g.n)), el("td", { title: fmtTime(g.ts), style: "white-space:nowrap" }, fmtAgo(g.ts)));
+    return tr;
+  }));
+  labelCells(tb.closest("table"));
 }
 
 let usersData = null;
@@ -415,7 +464,7 @@ const keyLists = new Map(); // user id -> last loaded keys
 // A user's API keys under their row, with Revoke.
 function keysRow(u) {
   const tr = el("tr", { class: "keys-row" });
-  const td = el("td", { colspan: 13 }, "Loading keys…");
+  const td = el("td", { colspan: 9 }, "Loading keys…");
   tr.append(td);
   // The table refreshes every few seconds: show the last list at once, then the fresh one.
   if (keyLists.has(u.id)) renderKeyList(td, u, keyLists.get(u.id));
@@ -444,7 +493,7 @@ function renderKeyList(td, u, keys) {
         b.onclick = async () => {
           if (!confirm(`Revoke "${k.name}" (${k.prefix}…) of ${u.email}? Apps using it stop working within 10 seconds. This can't be undone.`)) return;
           const res = await fetch(`/logs/api/keys/${k.id}/revoke`, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: "{}" });
-          if (!res.ok) alert("Could not revoke the key (" + res.status + ")");
+          if (!res.ok) toast("Could not revoke the key (" + res.status + ")", true);
           load();
         };
         act.append(b);
@@ -460,14 +509,14 @@ const fmtAgo = (ts) => {
   return s < 90 ? "just now" : s < 5400 ? Math.round(s / 60) + " min ago" : s < 129600 ? Math.round(s / 3600) + " h ago" : Math.round(s / 86400) + " days ago";
 };
 function users(data) {
-  usersData = data;
+  usersData = seen.users = data; alerts();
   $("users-section").hidden = false;
   const active = data.users.filter((u) => u.requests_today > 0).length;
   $("users-sub").textContent = `${fmtNum(data.users.length)} signed up · ${fmtNum(active)} used it today · days are UTC`;
   const D = data.defaults || { tokens_day: 0, rpm: 0 };
   sharedCapBox(data.shared);
   const limText = (n) => (n ? fmtNum(n) : "No limit");
-  $("limits-note").textContent = `Default limits for every user: ${D.tokens_day ? fmtNum(D.tokens_day) + " tokens a day" : "no daily token limit"}, ${D.rpm ? D.rpm + " requests a minute" : "no per-minute limit"}. A user over a limit gets a 429 error until it resets; so does everyone (except admins) once the shared daily cap above is used up. You (the owner, including the master key) and admins are never limited. Click a user's key count to see and revoke their keys.${data.can_manage_admins ? " Only you (the owner) can make or remove admins." : ""}`;
+  $("limits-note").textContent = `Default limits: ${D.tokens_day ? fmtNum(D.tokens_day) + " tokens a day" : "no daily token limit"}, ${D.rpm ? D.rpm + " requests a minute" : "no per-minute limit"}. Admins and the owner are never limited.`;
   const q = $("user-q").value.trim().toLowerCase();
   const list = data.users.filter((u) => !q || (u.email + " " + (u.name || "")).toLowerCase().includes(q));
   const tb = document.querySelector("#users tbody");
@@ -475,7 +524,8 @@ function users(data) {
   const row = (u, label, sub, owner) => {
     const tr = el("tr", u.disabled ? { class: "off" } : {});
     const who = el("td", { class: "who" }, label);
-    if (sub) who.append(el("small", {}, sub));
+    const small = [sub, !owner && "joined " + fmtDay(u.created_at)].filter(Boolean).join(" · ");
+    if (small) who.append(el("small", {}, small));
     if (u.admin) who.firstChild.after(el("span", { class: "tag" }, u.owner ? "owner" : "admin"));
     const keysCell = el("td", { class: "num" });
     if (owner) keysCell.textContent = "—";
@@ -485,62 +535,57 @@ function users(data) {
       kb.onclick = () => { openKeys.has(u.id) ? openKeys.delete(u.id) : openKeys.add(u.id); users(usersData); };
       keysCell.append(kb);
     }
-    tr.append(who, el("td", {}, owner ? "—" : fmtDay(u.created_at)), keysCell, el("td", {}, owner ? "—" : fmtAgo(u.last_used)));
+    tr.append(who, keysCell, el("td", {}, owner ? "—" : fmtAgo(u.last_used)));
     const free = owner || u.admin; // the master key and admins have no account limits
     const tl = free ? 0 : u.token_limit ?? D.tokens_day, rl = free ? 0 : u.rpm_limit ?? D.rpm;
     const over = tl > 0 && (u.tokens_today || 0) >= tl;
-    const todayCell = el("td", { class: "num" + (over ? " over" : "") }, fmtNum(u.tokens_today || 0));
-    if (tl > 0) todayCell.title = `${Math.min(100, Math.round(((u.tokens_today || 0) / tl) * 100))}% of today's limit${over ? " (limit reached)" : ""}`;
-    const limCell = (n, custom) => {
-      const c = el("td", { class: "num lim" }, free ? "No limit" : limText(n));
-      if (!owner) c.append(el("small", {}, u.owner ? "owner" : u.admin ? "admin" : custom ? "custom" : "default"));
-      return c;
-    };
-    tr.append(todayCell, limCell(tl, u.token_limit != null), limCell(rl, u.rpm_limit != null));
-    for (const v of [u.tokens_7d, u.tokens_30d, u.requests_30d, u.failed_30d, u.tokens_total]) tr.append(el("td", { class: "num" }, fmtNum(v || 0)));
-    const act = el("td");
-    const box = el("div", { class: "act" });
-    act.append(box);
-    if (!owner && !u.admin) {
-      const lb = el("button", {}, "Limits");
-      lb.title = "Set this user's tokens per day and requests per minute";
-      lb.onclick = () => editLimits(u, D);
-      box.append(lb);
-    }
+    const todayCell = el("td", { class: "num" + (over ? " over" : ""), title: fmtNum(u.tokens_today || 0) + (over ? " (limit reached)" : "") }, short(u.tokens_today || 0) + (tl > 0 ? ` (${Math.min(100, Math.round(((u.tokens_today || 0) / tl) * 100))}%)` : ""));
+    const limCell = el("td", { class: "num lim" });
+    const limBox = el("div", {}, free ? "None" : [tl ? short(tl) + " a day" : "", rl ? fmtNum(rl) + " a minute" : ""].filter(Boolean).join(", ") || "None");
+    if (!free && (u.token_limit != null || u.rpm_limit != null)) limBox.append(el("small", {}, "set for this user"));
+    limCell.append(limBox);
+    const month = numCell(u.tokens_30d); month.title += ` tokens · ${fmtNum(u.requests_30d || 0)} answered, ${fmtNum(u.failed_30d || 0)} provider errors`;
+    tr.append(todayCell, limCell, numCell(u.tokens_7d), month, numCell(u.tokens_total));
+    const act = el("td"), acts = []; // acts: buttons for the Manage window, each with a line about what it does
     if (data.can_manage_admins && !owner && !u.owner) { // only the owner / master key makes or removes admins
       const ab = el("button", {}, u.admin ? "Remove admin" : "Make admin");
-      ab.title = u.admin ? "Take away this account's admin rights" : "Give this account admin rights: /admin, no limits, see everyone's keys and emails";
+      ab.title = u.admin ? "Take away this account's admin rights" : "Can open this page, see everyone's emails and keys, and has no limits";
       ab.onclick = async () => {
         const q = u.admin ? `Remove admin rights from ${u.email}?` : `Make ${u.email} an admin? Only do this if you know this account is really theirs: admins see every user's email and keys, and have no limits.`;
         if (!confirm(q)) return;
         const res = await fetch("/logs/api/users/" + u.id, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ admin: !u.admin }) });
-        if (!res.ok) alert((await res.json().catch(() => ({}))).error || "Could not update the user (" + res.status + ")");
+        if (!res.ok) toast((await res.json().catch(() => ({}))).error || "Could not update the user (" + res.status + ")", true);
         load();
       };
-      box.append(ab);
+      acts.push(ab);
     }
     if (!owner && (!u.admin || data.can_manage_admins)) { // no email to send a reset link: the admin passes on a temporary password
       const rb = el("button", {}, "Reset password");
-      rb.title = "Set a temporary password for this user and log them out everywhere";
+      rb.title = "Gives you a temporary password to send them; logs them out everywhere";
       rb.onclick = async () => {
         if (!confirm(`Reset the password of ${u.email}? They are logged out everywhere and need the temporary password you'll get to log in. Their API keys keep working.`)) return;
         const res = await fetch("/logs/api/users/" + u.id, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ reset_password: true }) });
         const d = await res.json().catch(() => ({}));
-        if (!res.ok) { alert(d.error || "Could not reset the password (" + res.status + ")"); return; }
-        prompt(`Temporary password for ${u.email}. Copy it and send it to them privately; it isn't shown again. They should change it under "Password and sessions" on their dashboard.`, d.temporary_password);
+        if (!res.ok) { toast(d.error || "Could not reset the password (" + res.status + ")", true); return; }
+        prompt(`Temporary password for ${u.email}. Copy it and send it to them privately; it isn't shown again. They should change it in Account settings on their dashboard.`, d.temporary_password);
       };
-      box.append(rb);
+      acts.push(rb);
     }
     if (!owner && !u.owner && (!u.admin || data.can_manage_admins)) { // the owner can't be disabled; only the owner disables admins
       const b = el("button", {}, u.disabled ? "Enable" : "Disable");
-      b.title = u.disabled ? "Let this user log in and use their keys again" : "Block this user's log-in and all their keys";
+      b.title = u.disabled ? "Let this user log in and use their keys again" : "They can't log in and their keys stop working, until you enable them again";
       b.onclick = async () => {
         if (!u.disabled && !confirm(`Disable ${u.email}? They are logged out and their keys stop working within 10 seconds.`)) return;
         const res = await fetch("/logs/api/users/" + u.id, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ disabled: !u.disabled }) });
-        if (!res.ok) alert("Could not update the user (" + res.status + ")");
+        if (!res.ok) toast("Could not update the user (" + res.status + ")", true);
         load();
       };
-      box.append(b);
+      acts.push(b);
+    }
+    if (acts.length) {
+      const mb = el("button", {}, "Manage"); mb.setAttribute("aria-label", "Manage " + u.email);
+      mb.onclick = () => manage(u, D, acts);
+      act.append(mb);
     }
     tr.append(act);
     return tr;
@@ -549,7 +594,8 @@ function users(data) {
     tb.append(row(u, u.email + (u.disabled ? " (disabled)" : ""), u.name || "", false));
     if (openKeys.has(u.id)) tb.append(keysRow(u));
   }
-  if (!list.length) { const tr = el("tr"); tr.append(el("td", { colspan: 13, class: "empty" }, q ? "No user matches." : "No one has signed up yet.")); tb.append(tr); }
+  if (!list.length) { const tr = el("tr"); tr.append(el("td", { colspan: 9, class: "empty" }, q ? "No user matches." : "No one has signed up yet.")); tb.append(tr); }
+  labelCells($("users"));
 }
 
 function sharedCapBox(S) {
@@ -582,18 +628,29 @@ function editShared(S) {
   $("shared-form").onsubmit = async (e) => {
     if (e.submitter?.value !== "save") return;
     e.preventDefault();
-    const v = $("shared-tokens").value.trim().toLowerCase().replace(/[\s,_]/g, "");
-    const m = v.match(/^(\d+(?:\.\d+)?)(k|m)?$/);
-    const value = v === "" ? null : m ? Math.round(Number(m[1]) * (m[2] === "m" ? 1e6 : m[2] === "k" ? 1e3 : 1)) : v;
+    const value = parseLimit($("shared-tokens").value);
     const res = await fetch("/logs/api/settings", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ shared_daily_tokens: value }) });
     if (!res.ok) { $("shared-err").textContent = (await res.json().catch(() => ({}))).error || "Could not save (" + res.status + ")"; return; }
-    dlg.close(); load();
+    dlg.close(); toast("Cap saved"); load();
   };
   dlg.showModal();
 }
 
-function editLimits(u, D) {
-  const dlg = $("limits-dlg");
+// "2m" / "500k" / "50,000" / "" -> number or null (empty = default).
+function parseLimit(text) {
+  const v = text.trim().toLowerCase().replace(/[\s,_]/g, ""), m = v.match(/^(\d+(?:\.\d+)?)(k|m)?$/);
+  return v === "" ? null : m ? Math.round(Number(m[1]) * (m[2] === "m" ? 1e6 : m[2] === "k" ? 1e3 : 1)) : v;
+}
+// One window per user: their limits, and the buttons that change the account.
+function manage(u, D, acts) {
+  const dlg = $("user-dlg");
+  $("limits-free").textContent = u.admin ? "Admins are never limited." : "";
+  $("limits-fields").hidden = $("lim-save").hidden = Boolean(u.admin);
+  $("user-acts").replaceChildren(...acts.map((b) => {
+    const row = el("div"), text = el("span", {}, b.textContent); text.append(el("small", {}, b.title));
+    const run = b.onclick; b.onclick = (e) => { dlg.close(); run(e); };
+    row.append(text, b); return row;
+  }));
   $("limits-who").textContent = u.email + (u.name ? ` (${u.name})` : "");
   $("lim-tokens").value = u.token_limit ?? ""; $("lim-tokens").placeholder = `default: ${D.tokens_day ? fmtNum(D.tokens_day) : "no limit"}`;
   $("lim-rpm").value = u.rpm_limit ?? ""; $("lim-rpm").placeholder = `default: ${D.rpm || "no limit"}`;
@@ -602,16 +659,16 @@ function editLimits(u, D) {
   $("limits-form").onsubmit = async (e) => {
     if (e.submitter?.value !== "save") return;
     e.preventDefault();
-    const val = (id) => { const v = $(id).value.replace(/[\s,_]/g, ""); return v === "" ? null : Number(v); };
     const res = await fetch("/logs/api/users/" + u.id, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token_limit: val("lim-tokens"), rpm_limit: val("lim-rpm") }) });
+      body: JSON.stringify({ token_limit: parseLimit($("lim-tokens").value), rpm_limit: parseLimit($("lim-rpm").value) }) });
     if (!res.ok) { $("limits-err").textContent = (await res.json().catch(() => ({}))).error || "Could not save (" + res.status + ")"; return; }
-    dlg.close(); load();
+    dlg.close(); toast("Limits saved"); load();
   };
   dlg.showModal();
 }
 
 function pool(data) {
+  seen.pool = data; alerts();
   $("pool-section").hidden = false;
   const active = data.keys.filter((k) => !k.paused && k.status === "active").length;
   $("pool-sub").textContent = `${fmtNum(data.keys.length)} key${data.keys.length === 1 ? "" : "s"} added by users · ${fmtNum(active)} in use`;
@@ -625,21 +682,22 @@ function pool(data) {
     const act = el("td"); const b = el("button", {}, k.paused ? "Resume" : "Pause");
     b.onclick = async () => {
       const res = await fetch("/logs/api/pool/" + k.id, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ paused: !k.paused }) });
-      if (!res.ok) alert("Could not update the key (" + res.status + ")");
+      if (!res.ok) toast("Could not update the key (" + res.status + ")", true);
       load();
     };
     act.append(b);
     tr.append(prov, el("td", { class: "mono" }, "…" + k.hint), el("td", {}, k.email || "(deleted user)"), st,
-      el("td", { class: "num" }, fmtNum(k.requests)), el("td", { class: "num" }, fmtNum(k.tokens)), el("td", {}, fmtAgo(k.last_used)), el("td", { class: "err" }, k.last_error || ""), act);
+      el("td", { class: "num" }, fmtNum(k.requests)), el("td", { class: "num" }, fmtNum(k.tokens)), el("td", {}, fmtAgo(k.last_used)), el("td", { class: "err", title: k.last_error || "" }, k.last_error ? errorText("status=" + k.last_error).why : ""), act);
     tb.append(tr);
   }
+  labelCells($("pool"));
 }
 
 let lastHours = [];
 async function load() {
   try {
     const [s, sum, hourly, recent] = await Promise.all([api("/logs/api/status"), api("/logs/api/summary"), api("/logs/api/hourly?offset=" + -new Date().getTimezoneOffset()), api("/logs/api/rows?limit=500")]);
-    if (s.proxy) { $("where").textContent = s.proxy + " ·"; document.title = "dashboard · " + s.proxy; }
+    seen.status = s; alerts();
     api("/logs/api/users").then(users).catch(() => {});
     api("/logs/api/pool").then(pool).catch(() => {});
     tiles(sum.rows); lastHours = hourly.rows; chart(lastHours); providers(s); health(s); routing(s); summary(sum.rows); problems(recent.rows);

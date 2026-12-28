@@ -3,49 +3,72 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>LLM proxy · logs</title>
+<title>Logs · LLM proxy</title>
 <style>
   :root {
-    --bg: #0c0c0b; --bar: #161615; --line: #262624; --text: #d6d6d0; --muted: #85857d;
-    --ok: #5cc48d; --fail: #f2837a; --warn: #e8b84a; --info: #8fb2ee;
+    --bg: #ffffff; --bar: #f7f7f5; --line: #e4e4df; --text: #1d1d1b; --muted: #6b6b66;
+    --ok: #1f7a4d; --fail: #b42318; --fail-bg: #fdecea; --warn: #9a6700; --info: #2f5fa8; --info-text: #fff;
     --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0c0c0b; --bar: #161615; --line: #262624; --text: #d6d6d0; --muted: #92928a;
+      --ok: #5cc48d; --fail: #f2837a; --fail-bg: #2b1513; --warn: #e8b84a; --info: #8fb2ee; --info-text: #10203a;
+    }
   }
   * { box-sizing: border-box; }
   html, body { height: 100%; }
-  body { margin: 0; background: var(--bg); color: var(--text); font: 13px/1.5 var(--mono); display: flex; flex-direction: column; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 13px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; display: flex; flex-direction: column; }
   .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 8px 14px; background: var(--bar); border-bottom: 1px solid var(--line); }
   .title { font-weight: 600; }
   .muted { color: var(--muted); }
   a { color: var(--info); text-decoration: none; }
   a:hover { text-decoration: underline; }
-  input, button { font: inherit; font-size: 12px; padding: 3px 8px; border: 1px solid var(--line); border-radius: 5px; background: var(--bg); color: var(--text); }
-  input { min-width: 240px; }
+  input, button { font: inherit; font-size: 12.5px; padding: 5px 10px; border: 1px solid var(--line); border-radius: 5px; background: var(--bg); color: var(--text); }
+  input { width: 220px; }
+  .chips { display: flex; gap: 6px; }
+  .chips button { border-radius: 999px; }
+  .chips button[aria-pressed=true] { background: var(--info); border-color: var(--info); color: var(--info-text); font-weight: 600; }
   button { cursor: pointer; }
   button:hover { border-color: var(--muted); }
   .spacer { flex: 1; }
   .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); margin-right: 6px; vertical-align: 1px; }
   .paused .dot { background: var(--muted); }
-  .topnav { padding: 8px 14px; background: var(--bar); border-bottom: 1px solid var(--line); font-family: system-ui, sans-serif; }
-  .topnav a.btn.primary { color: #10203a; }
-  #term { flex: 1; overflow: auto; padding: 10px 14px 24px; white-space: pre-wrap; word-break: break-word; }
-  .ln { display: block; }
+  .topnav { padding: 8px 14px; background: var(--bar); border-bottom: 1px solid var(--line); }
+  #term { flex: 1; overflow: auto; padding: 8px 0 32px; }
+  .ln { display: grid; grid-template-columns: 66px 18px minmax(0, 1fr); gap: 8px; padding: 3px 16px; overflow-wrap: anywhere; }
+  .ln[hidden] { display: none; }
+  .ln:hover { background: var(--bar); }
+  .ln.problem { background: var(--fail-bg); }
+  .ln .ts { font: 12px/1.65 var(--mono); }
+  .raw .ln { font-family: var(--mono); font-size: 12.5px; }
+  .day { padding: 14px 16px 4px; font-weight: 600; color: var(--muted); font-size: 12px; }
+  #empty { padding: 32px 16px; color: var(--muted); text-align: center; }
   .ts { color: var(--muted); }
   .OK { color: var(--ok); } .FAIL, .LIMIT { color: var(--fail); } .OUT, .SKIP, .QUOTA { color: var(--warn); } .ROUTE, .BACK, .HEALTH { color: var(--info); }
   #jump { position: fixed; right: 18px; bottom: 16px; display: none; background: var(--bar); }
+  @media (max-width: 700px) {
+    .bar { gap: 8px; } .bar .spacer { display: none; } #live { margin-left: auto; order: 1; } .title { order: 0; }
+    .chips { order: 2; flex: 1 0 100%; overflow-x: auto; } #q { order: 3; flex: 1 0 100%; font-size: 16px; } .bar > button { order: 4; flex: 1; }
+    .bar button { min-height: 34px; white-space: nowrap; }
+    .ln { grid-template-columns: 16px minmax(0, 1fr); padding: 7px 14px; border-bottom: 1px solid var(--line); }
+    .ln .ts { grid-column: 2; grid-row: 1; } .ln > :nth-child(3) { grid-column: 2; }
+  }
 </style>
 </head>
 <body>
 <nav id="nav" data-current="logs" class="topnav"></nav>
 <div class="bar">
-  <span class="title">Live logs</span><span class="muted" id="where"></span>
+  <span class="title">Live logs</span>
+  <span class="chips" id="chips"><button data-show="all" aria-pressed="true">All</button><button data-show="answered" aria-pressed="false">Answered</button><button data-show="problems" aria-pressed="false">Problems</button><button data-show="mine" aria-pressed="false" hidden>Mine</button></span>
   <span class="spacer"></span>
-  <input type="search" id="q" placeholder="filter (e.g. failed, groq, credits)">
+  <input type="search" id="q" placeholder="Search, e.g. groq" aria-label="Search the logs">
   <button id="raw" title="Switch between plain-English and the original log lines">Raw lines</button>
   <button id="pause">Pause</button>
-  <button id="clear">Clear</button>
   <span class="muted" id="live"><span class="dot"></span>live</span>
 </div>
-<div id="term" aria-live="polite"></div>
+<div class="bar muted" id="public-note" hidden>Anyone can see this page: display names are shown, emails and prompts are not.</div>
+<div id="term"><div id="empty">Loading…</div></div>
 <button id="jump">↓ new lines</button>
 <script src="/logs/nav.js"></script>
 <script src="/logs/friendly.js"></script>
@@ -57,19 +80,29 @@ let lastId = 0, paused = false, lines = [];
 
 const pad = (n) => String(n).padStart(2, "0");
 function stamp(ts) {
-  const d = new Date(ts), today = new Date().toDateString() === d.toDateString();
-  const time = `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-  return today ? time : d.toLocaleDateString(undefined, { month: "short", day: "numeric" }) + " " + time;
+  const d = new Date(ts);
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
 let raw = localStorage.getItem("llm-logs-raw") === "1";
 
+// "problems" = failures, pauses and refused requests
+const KIND = { OK: "answered", FAIL: "problems", OUT: "problems", LIMIT: "problems", QUOTA: "problems" };
+let show = ["answered", "problems"].find((s) => s === new URLSearchParams(location.search).get("show")) || "all";
+function dayOf(ts) {
+  const d = new Date(ts), t = new Date(), name = d.toDateString();
+  if (name === t.toDateString()) return "Today";
+  t.setDate(t.getDate() - 1);
+  return name === t.toDateString() ? "Yesterday" : d.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" });
+}
+
 function lineEl(r) {
   const span = document.createElement("span");
-  span.className = "ln";
   const level = r.level || "";
-  const ts = document.createElement("span"); ts.className = "ts"; ts.textContent = stamp(r.ts) + "  ";
-  const icon = document.createElement("span"); icon.className = level; icon.textContent = (ICON[level] || "·") + " ";
+  span.className = "ln" + (level === "FAIL" || level === "LIMIT" ? " problem" : "");
+  span.dataset.kind = KIND[level] || ""; span.dataset.day = dayOf(r.ts); if (r.user === "you") span.dataset.mine = "1";
+  const ts = document.createElement("span"); ts.className = "ts"; ts.textContent = stamp(r.ts); ts.title = new Date(r.ts).toLocaleString();
+  const icon = document.createElement("span"); icon.className = level; icon.textContent = ICON[level] || "·";
   const body = document.createElement("span");
   let text;
   try { text = friendly(r); } catch { text = r.message || ""; }
@@ -93,7 +126,20 @@ function setText(span) {
 
 function visible(el) {
   const q = $("q").value.trim().toLowerCase();
-  return !q || el.dataset.text.includes(q);
+  return (!q || el.dataset.text.includes(q)) && (show === "all" || (show === "mine" ? el.dataset.mine : el.dataset.kind === show));
+}
+// After new lines or another filter: which lines show, a heading for each day, and a note when nothing is left.
+function refresh() {
+  for (const h of term.querySelectorAll(".day")) h.remove();
+  let day = "", n = 0;
+  for (const el of lines) {
+    el.hidden = !visible(el);
+    if (el.hidden) continue;
+    n++;
+    if (el.dataset.day !== day) { day = el.dataset.day; el.before(Object.assign(document.createElement("div"), { className: "day", textContent: day })); }
+  }
+  $("empty").hidden = n > 0;
+  $("empty").textContent = lines.length ? "No lines match this filter." : "No requests yet. New ones show up here by themselves.";
 }
 
 const atBottom = () => term.scrollHeight - term.scrollTop - term.clientHeight < 40;
@@ -104,12 +150,12 @@ function append(rows) {
   const frag = document.createDocumentFragment();
   for (const r of rows) {
     const el = lineEl(r);
-    el.hidden = !visible(el);
     lines.push(el);
     frag.append(el);
   }
   term.append(frag);
   while (lines.length > MAX_LINES) lines.shift().remove();
+  refresh();
   if (stick) toBottom(); else if (rows.length) $("jump").style.display = "block";
 }
 
@@ -119,6 +165,7 @@ async function poll() {
     const res = await fetch("/logs/api/rows?limit=500&after=" + lastId, { credentials: "same-origin" });
     if (!res.ok) throw new Error("HTTP " + res.status);
     const { rows } = await res.json();
+    if (!rows.length && !lines.length) refresh();
     if (rows.length) {
       lastId = Math.max(lastId, ...rows.map((r) => r.id));
       append(rows.reverse()); // the API returns newest first; a terminal reads oldest first
@@ -129,7 +176,13 @@ async function poll() {
   }
 }
 
-$("q").addEventListener("input", () => { for (const el of lines) el.hidden = !visible(el); toBottom(); });
+$("q").addEventListener("input", () => { refresh(); toBottom(); });
+function pick(s) {
+  show = s;
+  for (const b of $("chips").children) b.setAttribute("aria-pressed", String(b.dataset.show === s));
+}
+for (const b of $("chips").children) b.addEventListener("click", () => { pick(b.dataset.show); refresh(); toBottom(); });
+pick(show);
 $("pause").addEventListener("click", () => {
   paused = !paused;
   $("pause").textContent = paused ? "Resume" : "Pause";
@@ -137,21 +190,18 @@ $("pause").addEventListener("click", () => {
   $("live").lastChild.textContent = paused ? "paused" : "live";
   if (!paused) poll();
 });
-const rawLabel = () => { $("raw").textContent = raw ? "Plain English" : "Raw lines"; };
+const rawLabel = () => { $("raw").textContent = raw ? "Plain English" : "Raw lines"; term.classList.toggle("raw", raw); };
 rawLabel();
 $("raw").addEventListener("click", () => {
   raw = !raw; localStorage.setItem("llm-logs-raw", raw ? "1" : "0"); rawLabel();
   const stick = atBottom(); for (const el of lines) setText(el); if (stick) toBottom();
 });
-$("clear").addEventListener("click", () => { term.replaceChildren(); lines = []; });
 $("jump").addEventListener("click", toBottom);
 term.addEventListener("scroll", () => { if (atBottom()) $("jump").style.display = "none"; });
 
-fetch("/logs/api/status", { credentials: "same-origin" }).then((r) => r.json()).then((s) => {
-  if (s.proxy) { $("where").textContent = "· " + s.proxy; document.title = "logs · " + s.proxy; }
-}).catch(() => {});
 renderNav().then((session) => {
-  if (session && !session.logged_in) $("where").textContent += " · public view: names shown, emails hidden";
+  $("public-note").hidden = !session || session.admin;
+  $("chips").lastChild.hidden = !session?.logged_in || session.admin;
 });
 poll();
 setInterval(poll, 2000);
