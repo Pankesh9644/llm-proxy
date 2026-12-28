@@ -18,8 +18,8 @@ const CHECKS = {
   gemini: { url: "https://generativelanguage.googleapis.com/v1beta/openai/models" },
   groq: { url: "https://api.groq.com/openai/v1/models" },
   openrouter: { url: "https://openrouter.ai/api/v1/key" },
-  // Ollama's model list is public, so check with a 1-token chat; 402 = valid key without credits.
-  ollama: { url: "https://ollama.com/v1/chat/completions", body: { model: "gpt-oss:20b", max_tokens: 1, messages: [{ role: "user", content: "hi" }] } },
+  // Ollama's model list is public, so check with a 1-token chat (model filled in below); 402 = valid key without credits.
+  ollama: { url: "https://ollama.com/v1/chat/completions", body: { max_tokens: 1, messages: [{ role: "user", content: "hi" }] } },
 };
 
 // ---- encryption -------------------------------------------------------------------------------
@@ -112,13 +112,13 @@ export function poolStatements(db, rows) {
 }
 
 // ---- checking a key -----------------------------------------------------------------------------
-async function checkKey(provider, key) {
+async function checkKey(env, provider, key) {
   const c = CHECKS[provider];
   try {
     const res = await fetch(c.url, {
       method: c.body ? "POST" : "GET",
       headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
-      body: c.body ? JSON.stringify(c.body) : undefined,
+      body: c.body ? JSON.stringify({ model: env.MODELS?.[provider]?.model, ...c.body }) : undefined,
       signal: AbortSignal.timeout(15_000),
     });
     const text = (await res.text()).slice(0, 400);
@@ -173,7 +173,7 @@ export async function handlePoolApi(request, env, path, unblock) {
     if (await db.prepare("SELECT id FROM provider_keys WHERE key_hash = ?").bind(hash).first()) {
       return json(409, { error: "This key is already in the pool." });
     }
-    const check = await checkKey(provider, key);
+    const check = await checkKey(env, provider, key);
     if (!check.ok) return json(400, { error: check.message });
     await db.prepare(
       "INSERT INTO provider_keys (user_id, provider, label, key_enc, key_hash, hint, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -192,7 +192,7 @@ export async function handlePoolApi(request, env, path, unblock) {
     if (m[2] === "recheck") {
       // After fixing billing/permissions at the provider: check again and reactivate if it works.
       if (!(await aesKey(env))) return json(503, { error: "KEY_SECRET is missing." });
-      const check = await checkKey(row.provider, await decrypt(env, row.key_enc));
+      const check = await checkKey(env, row.provider, await decrypt(env, row.key_enc));
       await db.prepare("UPDATE provider_keys SET status = ?, last_error = ?, last_error_at = ? WHERE id = ?")
         .bind(check.ok ? "active" : "invalid", check.ok ? null : check.message, check.ok ? null : Date.now(), id).run();
       invalidatePool();

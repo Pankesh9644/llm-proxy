@@ -39,3 +39,41 @@ SIGNUPS_PER_IP_DAY = "3"          # new accounts allowed per IP per day; 0 = no 
 # Cloudflare Turnstile ("I'm human" check) on sign-up: put the widget's site key here (it's public) and its
 # secret key with `npx wrangler secret put TURNSTILE_SECRET`. Empty or no secret = no check.
 TURNSTILE_SITE_KEY = ""
+
+# ---- Models ----------------------------------------------------------------------------------
+# Change a model here and run `npm run deploy`. What each setting means: src/config.js.
+# When changing a model, check its other settings too: they describe the model, not the provider.
+# The values below were checked with real requests on 2026-12-28 (Ollama: from its model's documentation).
+
+[vars.MODELS.gemini]
+model = "gemini-3.5-flash-lite"
+max_tokens = 1_000_000
+reads = ["image", "audio"]   # refuses "file" parts on this API
+
+[vars.MODELS.groq]
+model = "qwen/qwen3.8-27b"
+max_tokens = 8_000           # the free tier's tokens per minute, so one request can't be bigger
+reads = ["image"]
+
+[vars.MODELS.openrouter]
+model = "liquid/lfm-3-1.7b:free"   # keep to ":free" models, so shared keys are never charged
+max_tokens = 262_144
+reads = ["file"]             # OpenRouter itself turns PDFs into text for the model
+last_for = ["tools", "json"] # very small model; with JSON it often spends max_tokens on reasoning and answers nothing
+
+[vars.MODELS.ollama]
+model = "gpt-oss:20b"
+max_tokens = 131_072
+extra = { reasoning_effort = "low" }
+
+[vars.MODELS.workersai]
+model = "@cf/google/gemma-4-26b-a4b-it"
+max_tokens = 256_000
+reads = ["image"]
+extra = { chat_template_kwargs = { enable_thinking = false } }   # thinking only when the client asks for reasoning
+
+# Embeddings (Gemini). Another model or size makes vectors that don't match the ones already stored by clients:
+# they would have to embed everything again.
+[vars.MODELS.embed]
+model = "gemini-embedding-2"
+dimensions = 1536            # unless the client asks for another size

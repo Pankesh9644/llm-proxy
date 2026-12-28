@@ -5,6 +5,7 @@ import NAV_JS from "../../pages/nav.js";
 import APP_HTML from "./app.html"; // sign-up / log-in / API keys / usage page for users
 import { handleAccount, lookupKey, usageStatements, adminUsers, adminKeys, adminRevokeKey, setUserDisabled, setUserLimits, setUserAdmin, adminResetPassword, sameSite, sessionUser, keyGuessBlocked, recordKeyFailure, KEY_BLOCK_SECONDS } from "./accounts.js";
 import { checkLimits, tickStatements, flushTicks, defaultLimits, parseLimit, isAdmin, isOwner, migrateAdminEmails, ownerEmail, sharedCap, setSharedCap } from "./limits.js";
+import { applyModels } from "./config.js";
 import { loadPool, poolStatements, handlePoolApi, adminPool, adminSetPaused } from "./pool.js";
 
 // OpenAI-compatible LLM proxy on Cloudflare Workers (free plan).
@@ -13,49 +14,38 @@ import { loadPool, poolStatements, handlePoolApi, adminPool, adminSetPaused } fr
 // One log line per attempt: watch live with `npx wrangler tail`.
 // Users sign up at / and create their own keys (sk-llm-...); the master key keeps working for the owner.
 
-// reads: attachments the model takes besides text; a request with others never goes to it.
-// lastFor: things it can do but not reliably; it is then tried after the other providers.
-// Both checked with real requests on 2026-12-28 (Ollama: from its model's documentation). Check again when changing a model.
+// Models and their settings (model, reads, lastFor, maxTokens, extra) come from wrangler.toml, see config.js.
 const PROVIDERS = {
   gemini: {
     url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
     key: "GEMINI_API_KEY",
-    model: "gemini-3.5-flash-lite",
-    reads: ["image", "audio"], // refuses "file" parts on this API
   },
   groq: {
     url: "https://api.groq.com/openai/v1/chat/completions",
     key: "GROQ_API_KEY",
-    model: "qwen/qwen3.8-27b",
-    reads: ["image"],
   },
   openrouter: {
     url: "https://openrouter.ai/api/v1/chat/completions",
     key: "OPENROUTER_API_KEY",
-    model: "liquid/lfm-3-1.7b:free",
-    reads: ["file"], // OpenRouter itself turns PDFs into text for the model
-    lastFor: ["tools", "json"], // very small model; with JSON it often spends max_tokens on reasoning and answers nothing
   },
   ollama: {
     url: "https://ollama.com/v1/chat/completions",
     key: "OLLAMA_API_KEY",
-    model: "gpt-oss:20b",
-    reads: [],
-    extra: { reasoning_effort: "low" },
   },
   // Cloudflare Workers AI: runs on Cloudflare's GPUs through the Worker's AI binding (wrangler.toml [ai]), no key.
   // Free allowance: 10,000 neurons a day per account. Thinking is off unless the client asks for reasoning.
   workersai: {
     binding: "AI",
-    model: "@cf/google/gemma-4-26b-a4b-it",
-    reads: ["image"],
-    extra: { chat_template_kwargs: { enable_thinking: false } },
   },
 };
 
-// Largest request (input + requested output tokens) each provider's model accepts.
-// Groq: its free tier allows 8,000 tokens per minute, so one request can't be bigger than that.
-const CONTEXT_TOKENS = { gemini: 1_000_000, groq: 8_000, openrouter: 262_144, ollama: 131_072, workersai: 256_000 };
+// Reads the models once per instance; problems go to the log and to /admin.
+let CONFIG_PROBLEMS = null;
+function loadModels(env) {
+  if (CONFIG_PROBLEMS) return;
+  CONFIG_PROBLEMS = applyModels(env, PROVIDERS, EMBED);
+  for (const problem of CONFIG_PROBLEMS) console.log(`[llm-request] wrangler.toml ${problem}`);
+}
 
 // ---- Request cleaning ---------------------------------------------------------------------
 // Only fields each provider accepts are forwarded (an unknown field is a 400 on Gemini, e.g.
@@ -128,8 +118,6 @@ function requestFor(name, body, model, extra) {
 const EMBED = {
   url: "https://generativelanguage.googleapis.com/v1beta/openai/embeddings",
   key: "GEMINI_API_KEY",
-  model: "gemini-embedding-2",
-  dimensions: 1536,
 };
 
 // Default order. The provider picked as the model is tried first, then the rest in this order.
@@ -195,7 +183,7 @@ const canRead = (p, needs) => !unreadable(p, needs).length;
 // Moves providers that are unreliable at something the request uses to the end. picked: the client asked for the
 // first provider by name, so it stays first.
 function reliableFirst(chain, needs, picked) {
-  const weak = (p, i) => !(picked && i === 0) && (PROVIDERS[p].lastFor || []).some((u) => needs.uses.includes(u));
+  const weak = (p, i) => !(picked && i === 0) && PROVIDERS[p].lastFor.some((u) => needs.uses.includes(u));
   return [...chain.filter((p, i) => !weak(p, i)), ...chain.filter(weak)];
 }
 
@@ -361,7 +349,7 @@ const ROTATE = new Map(); // provider -> counter, to spread requests over its ke
 
 // All keys for a provider: the owner's own (Worker secret) first in the list, then the pool. Rotated per request.
 function slotsFor(name, env, pool) {
-  const p = PROVIDERS[name] || { key: EMBED.key };
+  const p = PROVIDERS[name];
   const slots = [];
   if (p.binding) return env[p.binding] ? [{ id: name, secret: null, poolId: null }] : []; // Workers AI: the binding, no keys
   if (env[p.key]) slots.push({ id: name, secret: env[p.key], poolId: null });
@@ -382,6 +370,7 @@ function rotated(name, slots) {
 function providerState(name, env, pool, needed = 0) {
   const slots = slotsFor(name, env, pool);
   const down = downUntil(name);
+  if (!PROVIDERS[name].model) return { slots, free: [], down, why: "no model set", until: Infinity };
   const available = slots.filter((s) => isAvailable(s.id));
   const free = available.filter((s) => !quotaBlocks(s.id, needed));
   if (free.length) return { slots, free, down, ...(down && { why: REASON_TEXT.down, until: down }) };
@@ -777,9 +766,9 @@ async function chatCompletions(request, env, ctx, who) {
     let why = null;
     const st = providerState(p, env, pool, needed);
     if (!st.free.length) why = st.why;
-    else if (needed > (CONTEXT_TOKENS[p] ?? Infinity)) {
+    else if (needed > PROVIDERS[p].maxTokens) {
       tooLarge.push(p);
-      why = `request ~${needed} tokens > its ${CONTEXT_TOKENS[p]} limit`;
+      why = `request ~${needed} tokens > its ${PROVIDERS[p].maxTokens} limit`;
     } else if (st.down) {
       down.push(p);
       why = `${st.why}, only tried if the others fail`;
@@ -906,6 +895,7 @@ async function embeddings(request, env, who, ctx) {
   if (body.input == null || body.input === "" || (Array.isArray(body.input) && !body.input.length)) return openaiError(400, "'input' is required.", "invalid_request_error");
   if (Array.isArray(body.input) && body.input.length > MAX_EMBED_INPUTS) return openaiError(400, `Too many inputs (max ${MAX_EMBED_INPUTS} per request).`, "invalid_request_error");
   if (body.model !== "embed") return openaiError(404, `Unknown embedding model '${body.model}'. Use: embed`, "invalid_request_error");
+  if (!EMBED.model) return openaiError(503, "Embeddings are off: no model is set for them.", "invalid_request_error");
   // Gemini keys: the owner's own, then pooled ones; a key that is out moves on to the next Gemini key.
   await loadSharedState(env);
   const keys = rotated("embed", slotsFor("gemini", env, await loadPool(env)).filter((s) => isAvailable(s.id))).slice(0, MAX_KEYS_PER_PROVIDER);
@@ -956,6 +946,7 @@ async function embeddings(request, env, who, ctx) {
 // Status for non-admins: which providers are up (and when one is back), not key counts or quota left.
 function publicStatus(data) {
   for (const [name, p] of Object.entries(data.providers)) {
+    delete data.config_problems;
     data.providers[name] = { model: p.model, available: p.available, ...(p.built_in && { built_in: true }),
       ...(!p.available && { reason: String(p.reason || "").replace(/ on all \d+ keys$/, ""), ...(p.back_in && { back_in: p.back_in }) }) };
   }
@@ -985,7 +976,7 @@ async function status(env) {
       ...(q.tokens != null && now < q.tokensResetAt && { tokens_left_this_minute: q.tokens }),
     };
   }
-  return json(200, { proxy: "Cloudflare Worker", providers, default_order: DEFAULT_ORDER, auto_tiers: TIERS, embeddings: { model: EMBED.model, dimensions: EMBED.dimensions } });
+  return json(200, { proxy: "Cloudflare Worker", providers, default_order: DEFAULT_ORDER, auto_tiers: TIERS, embeddings: { model: EMBED.model, dimensions: EMBED.dimensions }, config_problems: CONFIG_PROBLEMS });
 }
 
 // ---- Master key check for admin pages (browser Basic login: any username, password = MASTER_KEY) --
@@ -1281,6 +1272,7 @@ async function handleRequest(request, env, ctx) {
   {
     const path = new URL(request.url).pathname.replace(/\/+$/, "");
     if (path === "/health") return json(200, { status: "ok" });
+    loadModels(env);
     await migrateAdminEmails(env); // once per instance: a D1 read until done
     const url = new URL(request.url);
     if (request.method === "GET") {

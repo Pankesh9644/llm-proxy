@@ -310,12 +310,13 @@ function providers(s) {
     const head = el("div", { class: "name" });
     const pname = el("span", { class: "pname" }); pname.innerHTML = providerBadge(name, 22); pname.append(nice(name)); head.append(pname);
     head.append(el("span", { class: "badge " + (p.available ? "b-OK" : "b-OUT") }, p.available ? "✓ available" : "⏸ out"));
-    card.append(head, el("div", { class: "model" }, p.model));
+    card.append(head, el("div", { class: "model" }, p.model || "—"));
     const bits = [];
+    if (!p.model) bits.push("no model set in wrangler.toml");
     if (p.built_in) bits.push(p.key_set ? "built in, no key · 10,000 free neurons a day" : "AI binding not set");
     else if (!p.key_set) bits.push("API key not set");
     if (p.keys != null && !p.built_in) bits.push(`${p.keys} key${p.keys === 1 ? "" : "s"}${p.shared_keys ? ` (${p.shared_keys} shared)` : ""}, ${p.keys_available} available`);
-    if (!p.available) bits.push(p.reason + ", back in " + p.back_in);
+    if (!p.available) bits.push(p.reason + (p.back_in ? ", back in " + p.back_in : ""));
     if (p.reads) bits.push("reads " + ["text", ...p.reads.map((k) => ({ image: "images", audio: "audio", file: "PDFs" })[k] || k)].join(", "));
     if (p.requests_left != null) bits.push(p.requests_left + " requests left");
     if (p.tokens_left_this_minute != null) bits.push(p.tokens_left_this_minute + " tokens left this minute");
@@ -344,6 +345,7 @@ function chain(label, names) {
 function routing(s) {
   const box = $("routing");
   box.replaceChildren(chain("Default order (a picked provider moves to the front)", s.default_order));
+  if (s.config_problems?.length) box.prepend(el("div", { class: "err" }, "Problems in wrangler.toml: " + s.config_problems.join("; ")));
   const tiers = s.auto_tiers || {};
   const sizes = { small: "auto-chat, small requests", medium: "auto-chat, medium requests", large: "auto-chat, large requests" };
   for (const [tier, names] of Object.entries(tiers)) box.append(chain(sizes[tier] || "auto-chat, " + tier, names));

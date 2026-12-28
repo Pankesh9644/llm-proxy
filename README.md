@@ -12,6 +12,8 @@ An OpenAI-compatible endpoint that sends each request to a free LLM provider and
 
 Embeddings use Gemini's `gemini-embedding-2` (1536 dimensions by default).
 
+These are the models set in `cloudflare-worker/wrangler.toml`; see [Change a model](#change-a-model).
+
 ## What it does
 
 - **Fallback.** If a provider fails or is out of quota, the request moves to the next one. The `x-llm-provider` response header says which provider answered.
@@ -100,6 +102,20 @@ Users can add their own provider API keys at `/providers`. Every key in the pool
 | `ollama` | Ollama first, then the others |
 | `workers-ai-chat` | Workers AI first, then the others |
 | `embed` | Embeddings (`/v1/embeddings`) |
+
+## Change a model
+
+Each provider's model is in `cloudflare-worker/wrangler.toml`, under `[vars.MODELS.<provider>]`. Change it there and run `npm run deploy`; no code changes.
+
+| Setting | Meaning |
+|---|---|
+| `model` | The provider's model id. Without it the provider isn't used |
+| `max_tokens` | Largest request (input + requested output) to send to it |
+| `reads` | Attachments it can read besides text: `"image"`, `"audio"`, `"file"` |
+| `last_for` | What it does unreliably, so it is tried last for it: `"tools"`, `"json"` |
+| `extra` | Fields added to every request to it |
+
+Check all of them when you change `model`, because they describe the model. A mistake here is shown on `/admin` under the routing order. Changing `[vars.MODELS.embed]` gives vectors that don't match the ones clients have already stored.
 
 ## Get the free API keys
 
@@ -212,6 +228,7 @@ In any app with an "OpenAI Compatible" provider setting, use the proxy URL as th
 | `pages/` | Logs page, admin overview page (`/admin`), shared `friendly.js` and `nav.js` (navigation, logo, icons), provider logos |
 | `cloudflare-worker/src/index.js` | Worker: routing, fallback, logs |
 | `cloudflare-worker/src/accounts.js` | Sign-up, log-in, sessions, API keys, usage |
+| `cloudflare-worker/src/config.js` | Reads and checks the model settings from `wrangler.toml` |
 | `cloudflare-worker/src/limits.js` | Per-user and per-key limits: tokens per day, requests per minute |
 | `cloudflare-worker/src/pool.js` | Shared provider keys: encryption, checks, pool for routing |
 | `cloudflare-worker/src/app.html` | Users' pages: log in / sign up, dashboard, API keys |
@@ -224,4 +241,4 @@ In any app with an "OpenAI Compatible" provider setting, use the proxy URL as th
 - Users change their password, and log out their other browsers, under **Password and sessions** on `/dashboard`; changing the password logs out every other session. There is no email, so a forgotten password is reset by an admin: **Reset password** on `/admin` gives a temporary password to pass on privately (only the owner can reset an admin's). Sessions last 30 days.
 - Every response carries security headers: pages get a Content-Security-Policy where only scripts with that response's nonce run (plus Turnstile, loaded by them) and no other site can frame them; all responses get `nosniff`, `Referrer-Policy`, HSTS and `X-Frame-Options: DENY`.
 - Wrong keys are counted per IP (API keys, the master key on `/v1`, and the master key on `/admin`). After 20 *different* wrong keys in 15 minutes, every key from that IP is refused with 429 until the 15 minutes pass, even the right one, so keys can't be guessed by trying. The same wrong key sent again (an old saved password, a client not updated yet) counts once, so it can't lock you out. Logging in with an account isn't affected.
-- Free tiers change their models and limits often. If a provider starts returning 404 for its model, update the model name in `cloudflare-worker/src/index.js`, and check that its `reads` and `lastFor` still fit the new model.
+- Free tiers change their models and limits often. If a provider starts returning 404 for its model, change its model in `wrangler.toml` ([Change a model](#change-a-model)).
