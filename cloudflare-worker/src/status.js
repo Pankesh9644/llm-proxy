@@ -3,11 +3,13 @@ import { PROVIDERS, CONFIG_PROBLEMS, EMBED, DEFAULT_ORDER } from "./providers.js
 import { TIERS } from "./routing.js";
 import { providerState, loadSharedState, human, QUOTA } from "./availability.js";
 import { loadPool } from "./pool.js";
+import { loadHealth } from "./health.js";
 
 // Status for non-admins: which providers are up (and when one is back), not key counts or quota left.
 export function publicStatus(data) {
+  delete data.config_problems;
+  delete data.health;
   for (const [name, p] of Object.entries(data.providers)) {
-    delete data.config_problems;
     data.providers[name] = { model: p.model, available: p.available, ...(p.built_in && { built_in: true }),
       ...(!p.available && { reason: String(p.reason || "").replace(/ on all \d+ keys$/, ""), ...(p.back_in && { back_in: p.back_in }) }) };
   }
@@ -37,5 +39,5 @@ export async function status(env) {
       ...(q.tokens != null && now < q.tokensResetAt && { tokens_left_this_minute: q.tokens }),
     };
   }
-  return json(200, { proxy: "Cloudflare Worker", providers, default_order: DEFAULT_ORDER, auto_tiers: TIERS, embeddings: { model: EMBED.model, dimensions: EMBED.dimensions }, config_problems: CONFIG_PROBLEMS });
+  return json(200, { proxy: "Cloudflare Worker", providers, default_order: DEFAULT_ORDER, auto_tiers: TIERS, embeddings: { model: EMBED.model, dimensions: EMBED.dimensions }, config_problems: CONFIG_PROBLEMS, health: await loadHealth(env) });
 }

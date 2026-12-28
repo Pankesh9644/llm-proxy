@@ -56,6 +56,7 @@ export async function newInstance(env = newEnv()) {
   const send = (path, init = {}) => worker.fetch(new Request(ORIGIN + path, init), env, ctx);
   return {
     env, send,
+    cron: () => worker.scheduled({ cron: "30 0 * * *" }, env, ctx),
     settle: async () => { while (pending.length) await pending.shift(); },
     chat: (body = {}, { key = MASTER, ...init } = {}) => send("/v1/chat/completions", {
       method: "POST", headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },

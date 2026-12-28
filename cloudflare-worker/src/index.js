@@ -18,10 +18,17 @@ import { handleLogsApi } from "./logs-api.js";
 import { handleAccount } from "./accounts.js";
 import { checkLimits, flushTicks, isAdmin, migrateAdminEmails } from "./limits.js";
 import { handlePoolApi } from "./pool.js";
+import { checkModels } from "./health.js";
 
 export default {
   async fetch(request, env, ctx) {
     return withSecurityHeaders(await handleRequest(request, env, ctx));
+  },
+  // Daily, see [triggers] in wrangler.toml.
+  async scheduled(event, env) {
+    loadModels(env);
+    await checkModels(env);
+    await flushLogs(env);
   },
 };
 

@@ -8,7 +8,7 @@ const nice = (p) => {
   return (NAMES[name] || name) + (id ? ` (shared key #${id})` : "");
 };
 const num = (n) => Number(n).toLocaleString();
-const ICON = { OK: "✓", FAIL: "✗", SKIP: "↷", OUT: "⏸", BACK: "↺", LIMIT: "⛔", QUOTA: "⏳", ROUTE: "→" };
+const ICON = { OK: "✓", FAIL: "✗", SKIP: "↷", OUT: "⏸", BACK: "↺", LIMIT: "⛔", QUOTA: "⏳", ROUTE: "→", HEALTH: "♥" };
 
 function errorText(msg) {
   const status = (msg.match(/status=(\d{3})/) || msg.match(/"code":\s*(\d{3})/) || [])[1];
@@ -82,6 +82,11 @@ function describe(r) {
       const q = m.match(/(\d+) requests in the last minute \(limit (\d+)\)/);
       if (q) return `Request refused: too many requests (${whose}limit ${num(q[2])} per minute)`;
       return m.replace(/^QUOTA\s+/, "Request refused: ");
+    }
+    case "HEALTH": {
+      const list = (re) => { const v = f(re); return v && v !== "none" ? v.replace(/(^|, )([\w]+)/g, (_, sep, name) => sep + nice(name)) : ""; };
+      const ok = list(/working=\[(.*?)\] broken=/), bad = list(/broken=\[(.*?)\] unchecked=/), un = list(/unchecked=\[(.*)\]$/);
+      return "Daily model check: " + [ok && `working: ${ok}`, bad && `NOT working: ${bad}`, un && `couldn't check: ${un}`].filter(Boolean).join(" · ");
     }
     case "ROUTE": {
       const order = (f(/order=(.*)$/) || "").split(" > ").map(nice).join(" → ");

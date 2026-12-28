@@ -107,7 +107,9 @@
   #pool td, #pool th { white-space: nowrap; }
   #pool td.err { white-space: normal; max-width: 320px; color: var(--muted); font-size: 12px; }
   .prov button { margin-top: 8px; }
-  #pool button, .prov button { font: inherit; font-size: 12px; padding: 3px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); cursor: pointer; }
+  .health { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 10px; font-size: 13px; }
+  .health .bad { color: var(--fail); }
+  #pool button, .prov button, .health button { font: inherit; font-size: 12px; padding: 3px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); cursor: pointer; }
   h2 .ico { vertical-align: -2px; margin-right: 2px; }
   .prov .name .pname { display: inline-flex; align-items: center; gap: 8px; }
   summary { cursor: pointer; color: var(--muted); }
@@ -180,6 +182,7 @@
   <section>
     <h2 data-icon="server">Providers</h2>
     <div class="providers" id="providers"></div>
+    <div class="health"><span id="health"></span><button id="health-now" type="button">Check models now</button></div>
   </section>
 
   <div class="two">
@@ -304,12 +307,37 @@ function barPath(x, y, w, h, roundTop) {
   return `M${x},${y + h} V${y + r} Q${x},${y} ${x + r},${y} H${x + w - r} Q${x + w},${y} ${x + w},${y + r} V${y + h} Z`;
 }
 
+// The last model check (daily, or "Check models now") for one model.
+function healthText(h) {
+  if (h.state === "ok") return "model check: works";
+  const since = h.broken_since ? ` since ${fmtTime(h.broken_since)}` : "";
+  return h.state === "broken" ? `model check: NOT working${since} (${h.reason})` : `model check: couldn't check (${h.reason})${since ? `, not working${since}` : ""}`;
+}
+function health(s) {
+  const box = $("health"), h = s.health;
+  if (!h) { box.replaceChildren("Models are checked once a day; no check has run yet."); return; }
+  const current = { ...Object.fromEntries(Object.entries(s.providers).map(([n, p]) => [n, p.model])), embed: s.embeddings?.model };
+  const bad = Object.entries(h.results).filter(([n, r]) => r.broken_since && r.model === current[n]);
+  box.replaceChildren(`Models checked ${fmtAgo(h.at)}. `, ...(bad.length
+    ? bad.map(([n, r]) => el("div", { class: "bad", title: r.detail || "" }, `${nice(n)}: ${r.model} is not working since ${fmtTime(r.broken_since)} (${r.reason}). Change it in wrangler.toml.`))
+    : ["No broken models."]));
+}
+$("health-now").onclick = async (e) => {
+  const b = e.target; b.disabled = true; b.textContent = "Checking…";
+  try {
+    const res = await fetch("/logs/api/health", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: "{}" });
+    if (!res.ok) alert("Could not check the models (" + res.status + ")");
+  } finally { b.disabled = false; b.textContent = "Check models now"; load(); }
+};
+
 function providers(s) {
   $("providers").replaceChildren(...Object.entries(s.providers).map(([name, p]) => {
     const card = el("div", { class: "prov" });
     const head = el("div", { class: "name" });
     const pname = el("span", { class: "pname" }); pname.innerHTML = providerBadge(name, 22); pname.append(nice(name)); head.append(pname);
-    head.append(el("span", { class: "badge " + (p.available ? "b-OK" : "b-OUT") }, p.available ? "✓ available" : "⏸ out"));
+    const h = s.health?.results?.[name]?.model === p.model ? s.health.results[name] : null; // not for an older model
+    const [badge, cls] = h?.broken_since ? ["✗ model not working", "b-FAIL"] : p.available ? ["✓ available", "b-OK"] : ["⏸ out", "b-OUT"];
+    head.append(el("span", { class: "badge " + cls }, badge));
     card.append(head, el("div", { class: "model" }, p.model || "—"));
     const bits = [];
     if (!p.model) bits.push("no model set in wrangler.toml");
@@ -320,6 +348,7 @@ function providers(s) {
     if (p.reads) bits.push("reads " + ["text", ...p.reads.map((k) => ({ image: "images", audio: "audio", file: "PDFs" })[k] || k)].join(", "));
     if (p.requests_left != null) bits.push(p.requests_left + " requests left");
     if (p.tokens_left_this_minute != null) bits.push(p.tokens_left_this_minute + " tokens left this minute");
+    if (h) bits.push(healthText(h));
     if (bits.length) card.append(el("div", { class: "detail" }, bits.join(" · ")));
     if (p.key_set && (!p.available || p.keys_available < p.keys)) {
       const b = el("button", { title: "Try it again now, for example after replacing its key" }, "Reset");
@@ -613,7 +642,7 @@ async function load() {
     if (s.proxy) { $("where").textContent = s.proxy + " ·"; document.title = "dashboard · " + s.proxy; }
     api("/logs/api/users").then(users).catch(() => {});
     api("/logs/api/pool").then(pool).catch(() => {});
-    tiles(sum.rows); lastHours = hourly.rows; chart(lastHours); providers(s); routing(s); summary(sum.rows); problems(recent.rows);
+    tiles(sum.rows); lastHours = hourly.rows; chart(lastHours); providers(s); health(s); routing(s); summary(sum.rows); problems(recent.rows);
     $("sub").textContent = "updated " + new Date().toLocaleTimeString();
   } catch (e) {
     $("sub").textContent = "could not load: " + e.message;

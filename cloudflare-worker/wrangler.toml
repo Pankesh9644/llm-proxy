@@ -3,6 +3,10 @@ main = "src/index.js"
 compatibility_date = "2025-09-01"
 compatibility_flags = ["enable_request_signal"]   # tells the Worker when a client disconnects, so stopped streams are counted
 
+# Daily check that every model below still answers (src/health.js): 00:30 UTC, just after most free quotas reset.
+[triggers]
+crons = ["30 0 * * *"]
+
 [observability]
 enabled = true   # keeps Worker logs in the Cloudflare dashboard as well as `wrangler tail`
 

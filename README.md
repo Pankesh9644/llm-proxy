@@ -25,6 +25,7 @@ These are the models set in `cloudflare-worker/wrangler.toml`; see [Change a mod
 - **Broken answers fall back too.** An answer that stalls or arrives incomplete goes to the next provider. Once part of a stream has been sent that's no longer possible, so the client gets an error event (`"code": "stream_interrupted"`) instead of a silent stop.
 - **Clear error when everything is out.** If no provider is left, you get HTTP 429 with `"code": "credit_limit"` and a `Retry-After` header.
 - **Request cleanup for Gemini.** Fields Gemini rejects (for example `thinking`, `seed`, penalties) are dropped or translated. Tool calls get the thought signature Gemini 3 requires, which LangChain clients drop.
+- **Daily model check.** Once a day (00:30 UTC) every model gets one tiny request, because free models get retired without notice. `/admin` shows which ones stopped working and since when, and **Check models now** runs it at once. It only reports: requests keep falling back as usual.
 - **Logs and dashboard.** `/logs` is a live, terminal-style log written in plain English ("Answered by Gemini · 1.3s · 9,038 tokens", "OpenRouter paused for 60 min: daily limit reached"), with a switch to the raw lines. `/admin` shows totals for the last 24 hours, requests per hour, provider status, routing order and recent problems.
 
 ## Pages and access
@@ -242,6 +243,7 @@ In any app with an "OpenAI Compatible" provider setting, use the proxy URL as th
 | `cloudflare-worker/src/stream.js`, `workers-ai.js` | Streamed answers and their token count; Workers AI calls |
 | `cloudflare-worker/src/auth.js` | Who is calling: API key, master key or logged-in account |
 | `cloudflare-worker/src/pages.js`, `logs-api.js`, `status.js` | HTML pages; data and actions for `/logs` and `/admin`; provider status |
+| `cloudflare-worker/src/health.js` | Daily model check |
 | `cloudflare-worker/src/log.js`, `http.js`, `timeouts.js` | Log lines, responses and security headers, time limits |
 | `cloudflare-worker/src/accounts.js` | Sign-up, log-in, sessions, API keys, usage |
 | `cloudflare-worker/src/config.js` | Reads and checks the model settings from `wrangler.toml` |

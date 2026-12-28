@@ -9,6 +9,8 @@ import { resetProvider } from "./availability.js";
 import { publicStatus, status } from "./status.js";
 import { adminUsers, adminKeys, adminRevokeKey, setUserDisabled, setUserLimits, setUserAdmin, adminResetPassword, sameSite } from "./accounts.js";
 import { defaultLimits, parseLimit, isAdmin, isOwner, sharedCap, setSharedCap } from "./limits.js";
+import { checkModels } from "./health.js";
+import { flushLogs } from "./log.js";
 import { adminPool, adminSetPaused } from "./pool.js";
 
 // A failed attempt's reason in a few words, for viewers who may not see the provider's error text.
@@ -122,6 +124,12 @@ export async function handleLogsApi(request, env, url, path, ctx) {
     if (!Object.hasOwn(PROVIDERS, reset[1])) return json(404, { error: "Unknown provider" });
     await resetProvider(env, reset[1]);
     return json(200, { ok: true }, NO_STORE);
+  }
+  if (path === "/logs/api/health" && request.method === "POST") {
+    if (!sameSite(request)) return json(403, { error: "Cross-site request refused" });
+    const health = await checkModels(env);
+    ctx.waitUntil(flushLogs(env));
+    return json(200, health, NO_STORE);
   }
   if (path === "/logs/api/pool" && request.method === "GET") return json(200, await adminPool(env.LOGS_DB), NO_STORE);
   const poolToggle = path.match(/^\/logs\/api\/pool\/(\d+)$/);
