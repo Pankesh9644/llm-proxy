@@ -85,7 +85,9 @@ function describe(r) {
     }
     case "ROUTE": {
       const order = (f(/order=(.*)$/) || "").split(" > ").map(nice).join(" → ");
-      return `Auto routing: ${f(/tier=(\w+)/)} request (~${num(f(/input~(\d+)/) || 0)} tokens), trying ${order}`;
+      const words = { image: "images", audio: "audio", file: "files", tools: "tools", json: "JSON" };
+      const needs = (f(/needs=(\S+)/) || "").split(",").map((n) => words[n]).filter(Boolean).join(", ");
+      return `Auto routing: ${f(/tier=(\w+)/)} request (~${num(f(/input~(\d+)/) || 0)} tokens${needs ? `, with ${needs}` : ""}), trying ${order}`;
     }
   }
   return m;

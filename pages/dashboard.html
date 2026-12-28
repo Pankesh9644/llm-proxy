@@ -316,6 +316,7 @@ function providers(s) {
     else if (!p.key_set) bits.push("API key not set");
     if (p.keys != null && !p.built_in) bits.push(`${p.keys} key${p.keys === 1 ? "" : "s"}${p.shared_keys ? ` (${p.shared_keys} shared)` : ""}, ${p.keys_available} available`);
     if (!p.available) bits.push(p.reason + ", back in " + p.back_in);
+    if (p.reads) bits.push("reads " + ["text", ...p.reads.map((k) => ({ image: "images", audio: "audio", file: "PDFs" })[k] || k)].join(", "));
     if (p.requests_left != null) bits.push(p.requests_left + " requests left");
     if (p.tokens_left_this_minute != null) bits.push(p.tokens_left_this_minute + " tokens left this minute");
     if (bits.length) card.append(el("div", { class: "detail" }, bits.join(" · ")));

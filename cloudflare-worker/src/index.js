@@ -13,26 +13,34 @@ import { loadPool, poolStatements, handlePoolApi, adminPool, adminSetPaused } fr
 // One log line per attempt: watch live with `npx wrangler tail`.
 // Users sign up at / and create their own keys (sk-llm-...); the master key keeps working for the owner.
 
+// reads: attachments the model takes besides text; a request with others never goes to it.
+// lastFor: things it can do but not reliably; it is then tried after the other providers.
+// Both checked with real requests on 2026-12-28 (Ollama: from its model's documentation). Check again when changing a model.
 const PROVIDERS = {
   gemini: {
     url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
     key: "GEMINI_API_KEY",
     model: "gemini-3.5-flash-lite",
+    reads: ["image", "audio"], // refuses "file" parts on this API
   },
   groq: {
     url: "https://api.groq.com/openai/v1/chat/completions",
     key: "GROQ_API_KEY",
     model: "qwen/qwen3.8-27b",
+    reads: ["image"],
   },
   openrouter: {
     url: "https://openrouter.ai/api/v1/chat/completions",
     key: "OPENROUTER_API_KEY",
     model: "liquid/lfm-3-1.7b:free",
+    reads: ["file"], // OpenRouter itself turns PDFs into text for the model
+    lastFor: ["tools", "json"], // very small model; with JSON it often spends max_tokens on reasoning and answers nothing
   },
   ollama: {
     url: "https://ollama.com/v1/chat/completions",
     key: "OLLAMA_API_KEY",
     model: "gpt-oss:20b",
+    reads: [],
     extra: { reasoning_effort: "low" },
   },
   // Cloudflare Workers AI: runs on Cloudflare's GPUs through the Worker's AI binding (wrangler.toml [ai]), no key.
@@ -40,6 +48,7 @@ const PROVIDERS = {
   workersai: {
     binding: "AI",
     model: "@cf/google/gemma-4-26b-a4b-it",
+    reads: ["image"],
     extra: { chat_template_kwargs: { enable_thinking: false } },
   },
 };
@@ -145,8 +154,9 @@ const TIERS = {
 // Rough input size: ~4 characters per token over the message text and tool definitions. Attachments aren't
 // text: an image costs about the same whatever its file size, audio and files a small share of their base64.
 const IMAGE_TOKENS = 1_100;
-const isAttachment = (part) => Boolean(part && typeof part === "object" && ["image_url", "input_image", "input_audio", "file"].includes(part.type));
-const attachmentTokens = (part) => (/image/.test(part.type) ? IMAGE_TOKENS
+const ATTACHMENTS = { image_url: "image", input_image: "image", input_audio: "audio", file: "file" }; // part type -> kind
+const isAttachment = (part) => Boolean(part && typeof part === "object" && Object.hasOwn(ATTACHMENTS, part.type));
+const attachmentTokens = (part) => (ATTACHMENTS[part.type] === "image" ? IMAGE_TOKENS
   : Math.max(300, Math.ceil(String(part.input_audio?.data || part.file?.file_data || "").length / 500)));
 
 function estimateInputTokens(body) {
@@ -163,13 +173,40 @@ function estimateInputTokens(body) {
   return Math.ceil(text.length / 4) + attached;
 }
 
-function autoChain(body, who) {
+// ---- Routing by what the request needs -------------------------------------------------------
+const KIND_TEXT = { image: "images", audio: "audio", file: "files" };
+const kindsText = (kinds) => kinds.map((k) => KIND_TEXT[k]).join(" and ");
+
+// { attachments: ["image", "audio", "file"], uses: ["tools", "json"] }, each only if the request has it.
+function requestNeeds(body) {
+  const kinds = new Set();
+  for (const m of body.messages) {
+    if (Array.isArray(m?.content)) for (const part of m.content) if (isAttachment(part)) kinds.add(ATTACHMENTS[part.type]);
+  }
+  const uses = [];
+  if (Array.isArray(body.tools) && body.tools.length) uses.push("tools");
+  if (/^json/.test(body.response_format?.type || "")) uses.push("json");
+  return { attachments: Object.keys(KIND_TEXT).filter((k) => kinds.has(k)), uses };
+}
+
+const unreadable = (p, needs) => needs.attachments.filter((k) => !PROVIDERS[p].reads.includes(k));
+const canRead = (p, needs) => !unreadable(p, needs).length;
+
+// Moves providers that are unreliable at something the request uses to the end. picked: the client asked for the
+// first provider by name, so it stays first.
+function reliableFirst(chain, needs, picked) {
+  const weak = (p, i) => !(picked && i === 0) && (PROVIDERS[p].lastFor || []).some((u) => needs.uses.includes(u));
+  return [...chain.filter((p, i) => !weak(p, i)), ...chain.filter(weak)];
+}
+
+function autoChain(body, needs, who) {
   const tokens = estimateInputTokens(body);
-  // Attachments: never "small", so Gemini (which reads images, audio and files) comes before Groq (text only).
-  const attachments = body.messages.some((m) => Array.isArray(m?.content) && m.content.some(isAttachment));
-  const tier = tokens <= SMALL_MAX_TOKENS && !attachments ? "small" : tokens <= MEDIUM_MAX_TOKENS ? "medium" : "large";
-  emit("ROUTE", `ROUTE auto-chat  tier=${tier}  input~${tokens} tokens  order=${TIERS[tier].join(" > ")}`, { provider: TIERS[tier][0], ...whoFields(who) });
-  return TIERS[tier];
+  // Attachments are never "small": Gemini goes first.
+  const tier = tokens <= SMALL_MAX_TOKENS && !needs.attachments.length ? "small" : tokens <= MEDIUM_MAX_TOKENS ? "medium" : "large";
+  const chain = reliableFirst(TIERS[tier], needs, false).filter((p) => canRead(p, needs));
+  const all = [...needs.attachments, ...needs.uses];
+  if (chain.length) emit("ROUTE", `ROUTE auto-chat  tier=${tier}  input~${tokens} tokens${all.length ? `  needs=${all.join(",")}` : ""}  order=${chain.join(" > ")}`, { provider: chain[0], ...whoFields(who) });
+  return chain;
 }
 
 // ---- Request checks -----------------------------------------------------------------------
@@ -563,13 +600,13 @@ function quotaBlocks(slot, needed) {
 }
 
 // 429 sent when every provider in the order is out of credits or rate-limited.
-function creditLimitResponse(chain, env, pool, needed) {
+function creditLimitResponse(chain, env, pool, needed, needs) {
   const now = Date.now();
   const states = chain.map((p) => [p, providerState(p, env, pool, needed)]);
   const parts = states.map(([p, st]) => `${p}: ${st.why || "unavailable"}${Number.isFinite(st.until) ? ` (try again in ${human((st.until - now) / 1000)})` : ""}`);
   const soonest = Math.min(...states.map(([, st]) => (Number.isFinite(st.until) ? st.until : now + 3600_000)));
   const wait = Math.max(1, Math.round((soonest - now) / 1000));
-  const message = `Credit limit reached on all providers. ${parts.join("; ")}. Try again in ${human(wait)}, or add a provider key at /providers.`;
+  const message = `Credit limit reached on all providers${needs.attachments.length ? ` that can read ${kindsText(needs.attachments)}` : ""}. ${parts.join("; ")}. Try again in ${human(wait)}, or add a provider key at /providers.`;
   emit("LIMIT", `LIMIT all providers out of credits: ${parts.join("; ")}`);
   return json(429, { error: { message, type: "credit_limit_exceeded", code: "credit_limit" } }, { "Retry-After": String(wait), "x-should-retry": "false" });
 }
@@ -721,15 +758,20 @@ async function chatCompletions(request, env, ctx, who) {
   if (problem) return openaiError(400, problem, "invalid_request_error");
   const requested = String(body.model || "gemini");
   const group = MODEL_NAMES[requested] || OLD_NAMES[requested];
-  const chain = group === "auto" ? autoChain(body, who) : CHAINS[group];
-  if (!chain) return openaiError(404, `Unknown model '${requested}'. Use one of: ${Object.keys(MODEL_NAMES).join(", ")}`, "invalid_request_error");
+  if (!group) return openaiError(404, `Unknown model '${requested}'. Use one of: ${Object.keys(MODEL_NAMES).join(", ")}`, "invalid_request_error");
+
+  const needs = requestNeeds(body);
+  const order = group === "auto" ? autoChain(body, needs, who) : reliableFirst(CHAINS[group], needs, true);
+  const chain = order.filter((p) => canRead(p, needs));
+  if (!chain.length) return openaiError(400, `No provider can read ${kindsText(needs.attachments)}${needs.attachments.length > 1 ? " in the same request. Send them separately" : ""}.`, "invalid_request_error");
 
   await loadSharedState(env);
   const pool = await loadPool(env);
   let changed = false;
   const save = () => changed && ctx.waitUntil(saveSharedState(env));
   const needed = estimateInputTokens(body) + Number(body.max_tokens || body.max_completion_tokens || 0);
-  const usable = [], skipped = [], tooLarge = [];
+  const usable = [], tooLarge = [];
+  const skipped = order.filter((p) => !canRead(p, needs)).map((p) => `${p} (can't read ${kindsText(unreadable(p, needs))})`);
   const down = []; // not responding lately: tried last
   for (const p of chain) {
     let why = null;
@@ -751,7 +793,7 @@ async function chatCompletions(request, env, ctx, who) {
     if (tooLarge.length === chain.length) {
       return json(413, { error: { message: `Request too large for every provider (~${needed} tokens). Shorten the prompt or chat history.`, type: "request_too_large", code: "context_length_exceeded" } }, { "x-should-retry": "false" });
     }
-    return creditLimitResponse(chain.filter((p) => !tooLarge.includes(p)), env, pool, needed);
+    return creditLimitResponse(chain.filter((p) => !tooLarge.includes(p)), env, pool, needed, needs);
   }
 
   let last = { status: 502, message: "No provider available" };
@@ -854,7 +896,7 @@ async function chatCompletions(request, env, ctx, who) {
   }
   save();
   const fitting = chain.filter((p) => !tooLarge.includes(p));
-  if (fitting.every((p) => !providerState(p, env, pool, needed).free.length)) return creditLimitResponse(fitting, env, pool, needed);
+  if (fitting.every((p) => !providerState(p, env, pool, needed).free.length)) return creditLimitResponse(fitting, env, pool, needed, needs);
   return openaiError(last.status >= 400 ? last.status : 502, `All providers failed. Last error: ${last.message}`);
 }
 
@@ -931,6 +973,7 @@ async function status(env) {
     const q = QUOTA.get(name) || {};
     providers[name] = {
       model: p.model,
+      reads: p.reads,
       ...(p.binding && { built_in: true }), // Workers AI: no key, the Worker's AI binding
       key_set: st.slots.length > 0,
       keys: st.slots.length,
