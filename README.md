@@ -194,6 +194,8 @@ npm run deploy
 
 To test locally, put the same values (plus `KEY_SECRET`) in `cloudflare-worker/.dev.vars` and run `npm run dev`, which serves on `:8787`. `npm run logs` tails the deployed Worker.
 
+`npm test` runs the tests (Node 22.15 or later; no Cloudflare account or provider keys needed): the real Worker code and migrations against an in-memory database and fake providers. GitHub Actions runs them on every push to `main` and every pull request (`.github/workflows/test.yml`); it doesn't deploy.
+
 Worker routes:
 
 | Route | Purpose |
@@ -246,6 +248,7 @@ In any app with an "OpenAI Compatible" provider setting, use the proxy URL as th
 | `cloudflare-worker/src/limits.js` | Per-user and per-key limits: tokens per day, requests per minute |
 | `cloudflare-worker/src/pool.js` | Shared provider keys: encryption, checks, pool for routing |
 | `cloudflare-worker/src/app.html` | Users' pages: log in / sign up, dashboard, API keys |
+| `cloudflare-worker/test/` | Tests (`npm test`) |
 | `cloudflare-worker/migrations/` | D1 tables: logs, users, sessions, keys, daily usage, provider keys, limits |
 
 ## Security
