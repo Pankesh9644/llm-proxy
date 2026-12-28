@@ -22,6 +22,7 @@ function errorText(msg) {
   else if (/per.?day|daily|\brpd\b|\btpd\b/.test(t)) why = "daily limit reached";
   else if (status === "402" || /credits|billing|payment/.test(t)) why = "out of credits";
   else if (status === "429" || /rate.?limit|quota|too many requests/.test(t)) why = "rate limit hit";
+  else if (status === "403" && /moderation|flagged/.test(t)) why = "refused this prompt";
   else if (status === "503" || /high demand|overloaded|unavailable/.test(t)) why = "busy right now";
   else if (status === "401" || status === "403" || /invalid api key|unauthorized/.test(t)) why = "key rejected";
   else if (/timed? ?out|timeout/.test(t)) why = "timed out";
@@ -51,7 +52,8 @@ function describe(r) {
       const key = f(/key=#(\d+)/);
       const parts = [`Answered by ${nice(group)}`, model, key && `shared key #${key}`, secs && `${secs}s`];
       if (tok) parts.push(`${num(tok[3])} tokens (${num(tok[1])} in, ${num(tok[2])} out)`);
-      if (/\sstream\b/.test(m)) parts.push("streamed");
+      if (/\sstream\b/.test(m)) parts.push(/\sstopped-by-client\b/.test(m) ? "stopped by the client" : "streamed");
+      if (/\sestimated\b/.test(m)) parts.push("tokens estimated");
       return parts.filter(Boolean).join(" · ");
     }
     case "FAIL": {
@@ -69,7 +71,8 @@ function describe(r) {
       const o = m.match(/^OUT\s+([\w#-]+):\s*(.*?),\s*skipping it for (.*)$/);
       return o ? `${nice(o[1])} paused for ${o[3]}: ${o[2]}` : m.replace(/^OUT\s+/, "");
     }
-    case "BACK": return `Trying ${nice(f(/^BACK\s+([\w#-]+)/))} again: its pause is over`;
+    case "BACK": if (/is responding again/.test(m)) return `${nice(f(/^BACK\s+([\w#-]+)/))} is responding again`;
+      return `Trying ${nice(f(/^BACK\s+([\w#-]+)/))} again: its pause is over`;
     case "LIMIT": return `All providers are out of credits, request refused: ${m.replace(/^LIMIT\s+all providers out of credits:\s*/, "")}`;
     case "QUOTA": {
       // "QUOTA key #N ..." = the API key's own limit; without it, the account's.

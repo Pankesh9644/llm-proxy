@@ -142,15 +142,32 @@ const TIERS = {
   large: ["gemini", "ollama", "openrouter", "workersai"],
 };
 
-// Rough input size: ~4 characters per token over the message text and tool definitions.
+// Rough input size: ~4 characters per token over the message text and tool definitions. Attachments aren't
+// text: an image costs about the same whatever its file size, audio and files a small share of their base64.
+const IMAGE_TOKENS = 1_100;
+const isAttachment = (part) => Boolean(part && typeof part === "object" && ["image_url", "input_image", "input_audio", "file"].includes(part.type));
+const attachmentTokens = (part) => (/image/.test(part.type) ? IMAGE_TOKENS
+  : Math.max(300, Math.ceil(String(part.input_audio?.data || part.file?.file_data || "").length / 500)));
+
 function estimateInputTokens(body) {
-  const text = JSON.stringify(body.messages || []) + (body.tools ? JSON.stringify(body.tools) : "");
-  return Math.ceil(text.length / 4);
+  let attached = 0;
+  const messages = (body.messages || []).map((m) => {
+    if (!Array.isArray(m?.content)) return m;
+    return { ...m, content: m.content.filter((part) => {
+      if (!isAttachment(part)) return true;
+      attached += attachmentTokens(part);
+      return false;
+    }) };
+  });
+  const text = JSON.stringify(messages) + (body.tools ? JSON.stringify(body.tools) : "");
+  return Math.ceil(text.length / 4) + attached;
 }
 
 function autoChain(body, who) {
   const tokens = estimateInputTokens(body);
-  const tier = tokens <= SMALL_MAX_TOKENS ? "small" : tokens <= MEDIUM_MAX_TOKENS ? "medium" : "large";
+  // Attachments: never "small", so Gemini (which reads images, audio and files) comes before Groq (text only).
+  const attachments = body.messages.some((m) => Array.isArray(m?.content) && m.content.some(isAttachment));
+  const tier = tokens <= SMALL_MAX_TOKENS && !attachments ? "small" : tokens <= MEDIUM_MAX_TOKENS ? "medium" : "large";
   emit("ROUTE", `ROUTE auto-chat  tier=${tier}  input~${tokens} tokens  order=${TIERS[tier].join(" > ")}`, { provider: TIERS[tier][0], ...whoFields(who) });
   return TIERS[tier];
 }
@@ -189,8 +206,23 @@ function chatRequestProblem(body) {
   return null;
 }
 
-// Time allowed for a provider to start answering before moving on to the next one.
-const ATTEMPT_TIMEOUT_MS = 30_000;
+// Time allowed for a provider to start answering before moving on to the next one, and then for the rest of a
+// non-streamed answer or the next piece of a stream. (Env overrides are for tests.)
+const attemptTimeout = (env) => Number(env.ATTEMPT_TIMEOUT_MS) || 30_000;
+const bodyTimeout = (env) => Number(env.BODY_TIMEOUT_MS) || 60_000;
+
+// The promise's result, or an AbortError after ms.
+async function within(promise, ms) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(Object.assign(new Error("timed out"), { name: "AbortError" })), ms);
+  });
+  try {
+    return await Promise.race([promise, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 const json = (status, body, headers = {}) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...headers } });
@@ -283,8 +315,10 @@ async function ownerAccount(env) {
 // until it should work again; a provider is skipped only when all of its keys are out. Kept in memory and in KV (LLM_STATE) so every Cloudflare
 // instance knows; KV can take up to a minute to reach other locations.
 const SKIP_SECONDS = { no_credits: 30 * 60, daily_limit: 60 * 60, rate_limit: 60, invalid_key: 6 * 3600 };
-const REASON_TEXT = { no_credits: "no credits left", daily_limit: "daily limit reached", rate_limit: "rate limit reached", invalid_key: "key rejected" };
-const EXHAUSTED = new Map(); // slot -> { reason, until }
+const REASON_TEXT = { no_credits: "no credits left", daily_limit: "daily limit reached", rate_limit: "rate limit reached", invalid_key: "key rejected", down: "not responding" };
+// slot -> { reason, until, at }, or { cleared: true, until, at } when the block was lifted at `at`: kept so an
+// older block still held by KV or another instance isn't taken over again (see loadSharedState).
+const EXHAUSTED = new Map();
 const MAX_KEYS_PER_PROVIDER = 3; // keys of one provider tried per request before moving on
 const ROTATE = new Map(); // provider -> counter, to spread requests over its keys
 
@@ -306,14 +340,21 @@ function rotated(name, slots) {
   return [...slots.slice(start), ...slots.slice(0, start)];
 }
 
-// Summary for a provider: available keys, or why none is (soonest-back first).
-function providerState(name, env, pool) {
+// Summary for a provider: keys that can take a request of `needed` tokens, or why none can (soonest-back first).
+// down: the provider itself isn't responding (see noteOutage), whatever its keys' state.
+function providerState(name, env, pool, needed = 0) {
   const slots = slotsFor(name, env, pool);
-  const free = slots.filter((s) => isAvailable(s.id));
-  if (free.length) return { slots, free };
-  if (!slots.length) return { slots, free, why: "no API key", until: Infinity };
+  const down = downUntil(name);
+  const available = slots.filter((s) => isAvailable(s.id));
+  const free = available.filter((s) => !quotaBlocks(s.id, needed));
+  if (free.length) return { slots, free, down, ...(down && { why: REASON_TEXT.down, until: down }) };
+  if (!slots.length) return { slots, free, down, why: "no API key", until: Infinity };
+  if (available.length) {
+    const [first] = available.map((s) => QUOTA.get(s.id)).sort((a, b) => b.tokens - a.tokens);
+    return { slots, free, down, why: `only ${first.tokens} tokens left this minute, request needs ~${needed}`, until: first.tokensResetAt };
+  }
   const soonest = slots.map((s) => EXHAUSTED.get(s.id)).filter(Boolean).sort((a, b) => a.until - b.until)[0];
-  return { slots, free, why: soonest ? REASON_TEXT[soonest.reason] + (slots.length > 1 ? ` on all ${slots.length} keys` : "") : "unavailable", until: soonest?.until ?? Date.now() + 60_000 };
+  return { slots, free, down, why: soonest ? REASON_TEXT[soonest.reason] + (slots.length > 1 ? ` on all ${slots.length} keys` : "") : "unavailable", until: soonest?.until ?? Date.now() + 60_000 };
 }
 const STATE_KEY = "exhausted";
 
@@ -323,8 +364,11 @@ async function loadSharedState(env) {
   try {
     const shared = await env.LLM_STATE.get(STATE_KEY, "json");
     for (const [name, e] of Object.entries(shared || {})) {
+      if (e.until <= Date.now()) continue;
       const mine = EXHAUSTED.get(name);
-      if (e.until > Date.now() && (!mine || mine.until < e.until)) EXHAUSTED.set(name, e);
+      // Lifted on one side: the newer of the two wins. Otherwise the longer block does.
+      const take = !mine || (mine.cleared || e.cleared ? (e.at || 0) > (mine.at || 0) : e.until > mine.until);
+      if (take) EXHAUSTED.set(name, e);
     }
   } catch (err) {
     console.log(`[llm-request] could not read shared state: ${err.message}`);
@@ -344,14 +388,102 @@ async function saveSharedState(env) {
   }
 }
 
+// Lifts blocks for every instance (a key was checked again, or an admin reset the provider).
+function clearBlocks(ids) {
+  const now = Date.now();
+  for (const id of ids) {
+    // Has to outlive the block it lifts.
+    EXHAUSTED.set(id, { cleared: true, at: now, until: Math.max(EXHAUSTED.get(id)?.until || 0, now + SKIP_SECONDS.invalid_key * 1000) });
+    QUOTA.delete(id);
+  }
+}
+
+async function clearSharedBlocks(env, ids) {
+  await loadSharedState(env); // so the other keys' blocks are kept when this is written back
+  clearBlocks(ids);
+  await saveSharedState(env);
+}
+
+async function resetProvider(env, name) {
+  await loadSharedState(env);
+  OUTAGES.delete(name);
+  await clearSharedBlocks(env, [name, downId(name), ...[...EXHAUSTED.keys()].filter((id) => id.startsWith(`${name}#`))]);
+}
+
+// ---- Outages ---------------------------------------------------------------------------------
+// A provider that times out, can't be reached or answers 502-504 / 52x several times in a row is moved to the
+// end of the order for a while (longer each time), so requests don't each wait for it first. It is still tried
+// when every other provider fails; any answer from it ends the pause. (500 isn't counted: a request can cause it.)
+const OUTAGES = new Map(); // provider -> { score, pauses, last } (this instance; the pause itself is shared)
+const OUTAGE_SCORE = 2;
+const OUTAGE_PAUSE_MS = 2 * 60_000, OUTAGE_MAX_PAUSE_MS = 10 * 60_000;
+const downId = (name) => `${name}!down`;
+const isOutage = (status) => (status >= 502 && status <= 504) || (status >= 520 && status <= 529);
+
+function downUntil(name) {
+  const e = EXHAUSTED.get(downId(name));
+  return e && !e.cleared && e.until > Date.now() ? e.until : null;
+}
+
+// Returns true when this starts a pause (shared state has to be saved).
+function noteOutage(name, weight = 1) {
+  if (downUntil(name)) return false;
+  const now = Date.now();
+  let o = OUTAGES.get(name);
+  if (!o || now - o.last > 2 * OUTAGE_MAX_PAUSE_MS) o = { score: 0, pauses: 0 };
+  o.score += weight;
+  o.last = now;
+  OUTAGES.set(name, o);
+  if (o.score < OUTAGE_SCORE) return false;
+  const pause = Math.min(OUTAGE_MAX_PAUSE_MS, OUTAGE_PAUSE_MS * 2 ** o.pauses);
+  o.pauses++;
+  o.score = OUTAGE_SCORE - 1; // after the pause, one more failure is enough
+  EXHAUSTED.set(downId(name), { reason: "down", at: now, until: now + pause });
+  emit("OUT", `OUT   ${name}: ${REASON_TEXT.down}, skipping it for ${human(pause / 1000)}`, { provider: name });
+  return true;
+}
+
+// Returns true when this ends a pause (shared state has to be saved).
+function noteResponding(name) {
+  OUTAGES.delete(name);
+  if (!downUntil(name)) return false;
+  clearBlocks([downId(name)]);
+  emit("BACK", `BACK  ${name} is responding again`, { provider: name });
+  return true;
+}
+
+// ---- Reading provider errors -----------------------------------------------------------------
+// The provider's own words only (message, code, type, status). The rest of an error can repeat the user's prompt
+// or the model's output (OpenRouter's flagged_input, Groq's failed_generation), which must not decide anything.
+function errorWords(text) {
+  try {
+    let e = JSON.parse(text);
+    if (Array.isArray(e)) e = e[0];
+    e = e?.error ?? e;
+    if (typeof e === "string") return e;
+    return [e?.message, e?.code, e?.type, e?.status].filter((v) => ["string", "number"].includes(typeof v)).join(" ");
+  } catch {
+    return text.slice(0, 500);
+  }
+}
+
+const KEY_REJECTED = /api key not valid|api_key_invalid|pass a valid api key|invalid api key|invalid_api_key|incorrect api key|invalid authentication|api key (?:was|has been|is) (?:reported|leaked|disabled|revoked|expired)|api key expired/;
+const ACCOUNT_REFUSED = /permission_denied|suspended|denied access|(?:account|organization|project)[^.]{0,40}(?:disabled|deactivated|restricted)/;
+const isModeration = (status, text) => status === 403 && /moderation|flagged/.test(text);
+
+// Why this key can't be used for now, or null when the key isn't the problem.
 function classify(status, text) {
-  const t = text.toLowerCase();
-  if (status === 401 || status === 403 || /api key not valid|api_key_invalid|pass a valid api key|invalid api key|invalid_api_key|incorrect api key|invalid authentication|unauthori[sz]ed/.test(t)) return "invalid_key";
+  const t = errorWords(text).toLowerCase();
+  if (status === 401) return "invalid_key";
+  if (isModeration(status, t)) return null; // this prompt was refused, not the key
+  if ((status === 400 || status === 403) && KEY_REJECTED.test(t)) return "invalid_key";
+  if (status === 403 && ACCOUNT_REFUSED.test(t)) return "invalid_key";
   if (status === 413 || /request too large|too large for model|context.length|maximum context/.test(t)) return null;
   const limited = status === 429 || /rate.?limit|quota|resource_exhausted/.test(t);
   if (status === 402 || (!limited && /credit|insufficient_quota|subscribe/.test(t))) return "no_credits";
-  if (limited) return /per[ _-]?day|daily|\brpd\b|\btpd\b/.test(t) ? "daily_limit" : "rate_limit";
-  return null; // other errors (bad key, too large, outage) are not credit problems
+  // On a limit error the details matter too: Gemini names the daily quota only there.
+  if (limited) return /per[ _-]?day|daily|\brpd\b|\btpd\b/.test(status === 429 ? text.toLowerCase() : t) ? "daily_limit" : "rate_limit";
+  return null; // other errors (bad request, too large, outage) are not credit problems
 }
 
 // Reset time the provider gave: Retry-After header, or "retry in 34.5s" / "try again in 7m12.5s" / retryDelay.
@@ -373,12 +505,13 @@ const human = (secs) => (secs < 90 ? `${Math.max(0, Math.round(secs))}s` : secs 
 function markExhausted(name, reason, waitSecs) {
   const until = Date.now() + (waitSecs || SKIP_SECONDS[reason]) * 1000;
   const prev = EXHAUSTED.get(name);
-  if (!prev || prev.until < until) EXHAUSTED.set(name, { reason, until });
+  if (!prev || prev.cleared || prev.until < until) EXHAUSTED.set(name, { reason, until, at: Date.now() });
   emit("OUT", `OUT   ${name}: ${REASON_TEXT[reason]}, skipping it for ${human((until - Date.now()) / 1000)}`, { provider: name });
 }
 
 function isAvailable(name) {
   const e = EXHAUSTED.get(name);
+  if (e?.cleared) return true;
   if (e && e.until <= Date.now()) {
     EXHAUSTED.delete(name);
     emit("BACK", `BACK  ${name} may have quota again, trying it again`, { provider: name });
@@ -389,7 +522,7 @@ function isAvailable(name) {
 
 // Remaining quota a provider reported in x-ratelimit-* headers (Groq sends them on every answer).
 // Kept in this instance's memory only (changes on every request; KV writes are limited).
-const QUOTA = new Map(); // provider -> { requests, requestsResetAt, tokens, tokensResetAt }
+const QUOTA = new Map(); // slot (key) -> { requests, requestsResetAt, tokens, tokensResetAt }
 
 function durationSeconds(text) {
   if (text == null) return null;
@@ -423,18 +556,16 @@ function recordQuota(name, headers) {
   return false;
 }
 
-function quotaBlocks(name, needed) {
-  const q = QUOTA.get(name);
-  if (q && q.tokens != null && Date.now() < q.tokensResetAt && needed > q.tokens) {
-    return `only ${q.tokens} tokens left this minute, request needs ~${needed}`;
-  }
-  return null;
+// True when this key has too few tokens left this minute for the request.
+function quotaBlocks(slot, needed) {
+  const q = QUOTA.get(slot);
+  return Boolean(q && q.tokens != null && Date.now() < q.tokensResetAt && needed > q.tokens);
 }
 
 // 429 sent when every provider in the order is out of credits or rate-limited.
-function creditLimitResponse(chain, env, pool) {
+function creditLimitResponse(chain, env, pool, needed) {
   const now = Date.now();
-  const states = chain.map((p) => [p, providerState(p, env, pool)]);
+  const states = chain.map((p) => [p, providerState(p, env, pool, needed)]);
   const parts = states.map(([p, st]) => `${p}: ${st.why || "unavailable"}${Number.isFinite(st.until) ? ` (try again in ${human((st.until - now) / 1000)})` : ""}`);
   const soonest = Math.min(...states.map(([, st]) => (Number.isFinite(st.until) ? st.until : now + 3600_000)));
   const wait = Math.max(1, Math.round((soonest - now) / 1000));
@@ -445,51 +576,73 @@ function creditLimitResponse(chain, env, pool) {
 
 const usageText = (u) => (u ? `  tokens=${u.prompt_tokens}+${u.completion_tokens}=${u.total_tokens}` : "");
 
-// Passes a streamed answer through and logs its token usage (if the provider sent one) at the end.
+// Text in one streamed event, for estimating tokens when the provider's own count never arrives.
+const STREAMED_TEXT = /"(?:content|reasoning|reasoning_content|arguments)"\s*:\s*"((?:[^"\\]|\\.)*)"/g;
+
+// Passes a streamed answer through (first = the chunk already read from it) and calls onDone exactly once, however
+// the stream ends: onDone(usage, end, estimatedOutputTokens), where usage is the provider's count (if it sent one)
+// and end is "done", "cancelled" (the client left), "timed out" or "connection lost".
 // stripUsage: the client didn't ask for usage (we did, for counting), so the usage-only chunk
 // (choices: []) is dropped and the client gets the same stream as it would without our request.
-function loggedStream(body, onDone, stripUsage = false) {
+function loggedStream(reader, first, { idleMs, stripUsage, signal, onDone }) {
   const decoder = new TextDecoder(), encoder = new TextEncoder();
-  let tail = "", buf = "", seen;
-  // One SSE event ("data: {...}"): true to pass it on.
+  let buf = "", usage, chars = 0, finished = false, pending = first;
+  const finish = (end) => {
+    if (finished) return;
+    finished = true;
+    signal?.removeEventListener("abort", clientLeft);
+    onDone(usage, end, Math.ceil(chars / 4));
+  };
+  const clientLeft = () => {
+    finish("cancelled");
+    reader.cancel().catch(() => {}); // stop the provider too
+  };
+  // One SSE event ("data: {...}"): counts it; true to pass it on.
   const keep = (event) => {
+    for (const m of event.matchAll(STREAMED_TEXT)) chars += m[1].length;
     const line = event.split("\n").find((l) => l.startsWith("data:"));
     if (!line || !line.includes('"usage"')) return true;
     try {
       const obj = JSON.parse(line.slice(5));
-      if (obj.usage) seen = obj.usage;
+      if (obj.usage) usage = obj.usage;
       return !(Array.isArray(obj.choices) && obj.choices.length === 0);
     } catch {
       return true;
     }
   };
-  return body.pipeThrough(
-    new TransformStream({
-      transform(chunk, controller) {
-        const text = decoder.decode(chunk, { stream: true });
-        tail = (tail + text).slice(-4096);
-        if (!stripUsage) return controller.enqueue(chunk);
-        buf += text.replace(/\r\n/g, "\n");
-        const events = buf.split("\n\n");
-        buf = events.pop();
-        const out = events.filter(keep).map((e) => e + "\n\n").join("");
-        if (out) controller.enqueue(encoder.encode(out));
-      },
-      flush(controller) {
-        if (stripUsage && buf) { if (keep(buf)) controller.enqueue(encoder.encode(buf)); }
-        if (seen) return onDone(seen);
-        let usage;
-        for (const line of tail.split("\n").reverse()) {
-          if (!line.startsWith("data:") || !line.includes('"usage"')) continue;
-          try {
-            usage = JSON.parse(line.slice(5)).usage || undefined;
-            if (usage) break;
-          } catch {}
+  if (signal?.aborted) clientLeft();
+  else signal?.addEventListener("abort", clientLeft);
+
+  return new ReadableStream({
+    async pull(controller) {
+      try {
+        while (true) {
+          const { value, done } = pending ?? await within(reader.read(), idleMs);
+          pending = null;
+          if (done) {
+            if (buf && keep(buf) && stripUsage) controller.enqueue(encoder.encode(buf));
+            finish("done");
+            return controller.close();
+          }
+          buf = (buf + decoder.decode(value, { stream: true })).replace(/\r\n/g, "\n");
+          const events = buf.split("\n\n");
+          buf = events.pop();
+          const out = events.filter(keep).map((e) => e + "\n\n").join("");
+          if (!stripUsage) return controller.enqueue(value);
+          if (out) return controller.enqueue(encoder.encode(out));
         }
-        onDone(usage);
-      },
-    }),
-  );
+      } catch (e) {
+        if (finished) return; // the client is gone
+        const end = e.name === "AbortError" ? "timed out" : "connection lost";
+        finish(end);
+        reader.cancel().catch(() => {});
+        // Part of the answer is already sent, so another provider can't take over: say so instead of just stopping.
+        controller.enqueue(encoder.encode(`data: ${JSON.stringify({ error: { message: `The answer was cut off: ${end}. Try again.`, type: "proxy_error", code: "stream_interrupted" } })}\n\n`));
+        controller.close();
+      }
+    },
+    cancel: clientLeft,
+  });
 }
 
 // ---- Workers AI ------------------------------------------------------------------------------
@@ -549,6 +702,18 @@ function openAIStream(body, input) {
   }));
 }
 
+// A complete (non-streamed) answer. Throws when it isn't one: cut-off JSON, or a 200 that carries an error.
+function readAnswer(text) {
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    throw new Error("invalid answer (not JSON)");
+  }
+  if (!Array.isArray(data?.choices) || !data.choices.length) throw new Error(`answer without choices${data?.error?.message ? `: ${String(data.error.message).slice(0, 160)}` : ""}`);
+  return data;
+}
+
 async function chatCompletions(request, env, ctx, who) {
   const { body, error } = await readJson(request);
   if (error) return error;
@@ -565,23 +730,28 @@ async function chatCompletions(request, env, ctx, who) {
   const save = () => changed && ctx.waitUntil(saveSharedState(env));
   const needed = estimateInputTokens(body) + Number(body.max_tokens || body.max_completion_tokens || 0);
   const usable = [], skipped = [], tooLarge = [];
+  const down = []; // not responding lately: tried last
   for (const p of chain) {
     let why = null;
-    const st = providerState(p, env, pool);
+    const st = providerState(p, env, pool, needed);
     if (!st.free.length) why = st.why;
     else if (needed > (CONTEXT_TOKENS[p] ?? Infinity)) {
       tooLarge.push(p);
       why = `request ~${needed} tokens > its ${CONTEXT_TOKENS[p]} limit`;
-    } else why = quotaBlocks(p, needed);
+    } else if (st.down) {
+      down.push(p);
+      why = `${st.why}, only tried if the others fail`;
+    }
     if (why) skipped.push(`${p} (${why})`);
     else usable.push(p);
   }
   if (skipped.length) emit("SKIP", `SKIP  ${skipped.join(", ")}`, whoFields(who));
+  usable.push(...down);
   if (!usable.length) {
     if (tooLarge.length === chain.length) {
       return json(413, { error: { message: `Request too large for every provider (~${needed} tokens). Shorten the prompt or chat history.`, type: "request_too_large", code: "context_length_exceeded" } }, { "x-should-retry": "false" });
     }
-    return creditLimitResponse(chain.filter((p) => !tooLarge.includes(p)), env, pool);
+    return creditLimitResponse(chain.filter((p) => !tooLarge.includes(p)), env, pool, needed);
   }
 
   let last = { status: 502, message: "No provider available" };
@@ -589,33 +759,42 @@ async function chatCompletions(request, env, ctx, who) {
   for (const name of usable) {
     const p = PROVIDERS[name];
     const label = `${name}/${p.model}`;
-    const keys = rotated(name, slotsFor(name, env, pool).filter((s) => isAvailable(s.id))).slice(0, MAX_KEYS_PER_PROVIDER);
+    const keys = rotated(name, providerState(name, env, pool, needed).free).slice(0, MAX_KEYS_PER_PROVIDER);
     for (const slot of keys) {
       const started = Date.now();
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), ATTEMPT_TIMEOUT_MS);
-      let upstream;
+      let upstream, errorText, reader, first, data;
       try {
-        upstream = p.binding
-          ? await runWorkersAI(env[p.binding], requestFor(name, body, p.model, p.extra), controller.signal)
-          : await fetch(env[`${name.toUpperCase()}_URL`] || p.url, { // *_URL: optional override, for testing
+        upstream = await within(p.binding
+          ? runWorkersAI(env[p.binding], requestFor(name, body, p.model, p.extra), controller.signal)
+          : fetch(env[`${name.toUpperCase()}_URL`] || p.url, { // *_URL: optional override, for testing
             method: "POST",
             headers: { Authorization: `Bearer ${slot.secret}`, "Content-Type": "application/json" },
             body: JSON.stringify(requestFor(name, body, p.model, p.extra)),
             signal: controller.signal,
-          });
+          }), attemptTimeout(env));
+        // Read enough to know there is an answer while the next provider can still take over.
+        if (!upstream.ok) errorText = await within(upstream.text(), bodyTimeout(env));
+        else if (body.stream) {
+          reader = upstream.body.getReader();
+          first = await within(reader.read(), bodyTimeout(env));
+          if (first.done) throw new Error("empty answer");
+        } else data = readAnswer(await within(upstream.text(), bodyTimeout(env)));
       } catch (e) {
-        clearTimeout(timer);
-        last = { status: 504, message: `${name}: ${e.name === "AbortError" ? "timed out" : e.message}` };
+        controller.abort();
+        reader?.cancel().catch(() => {});
+        const timedOut = e.name === "AbortError";
+        last = { status: timedOut ? 504 : 502, message: `${name}: ${timedOut ? "timed out" : e.message}` };
         log("FAIL", name, label, Date.now() - started, `  error=${last.message}`, undefined, who, { ...slot, error: last.message });
+        // Without streaming, a long answer can also take this long, so those timeouts count half.
+        if (noteOutage(name, timedOut && !body.stream ? 0.5 : 1)) changed = true;
         attempt++;
         break; // network trouble: another key of the same provider won't help
       }
-      clearTimeout(timer);
       if (recordQuota(slot.id, upstream.headers)) changed = true;
 
       if (!upstream.ok) {
-        const full = (await upstream.text()).replace(/\s+/g, " ");
+        const full = errorText.replace(/\s+/g, " ");
         const text = full.slice(0, 300);
         last = { status: upstream.status, message: `${name} returned ${upstream.status}: ${text}` };
         const reason = classify(upstream.status, full);
@@ -627,6 +806,8 @@ async function chatCompletions(request, env, ctx, who) {
           changed = true;
           continue; // this key is out: try the provider's next key
         }
+        if (isOutage(upstream.status) ? noteOutage(name) : upstream.status !== 500 && noteResponding(name)) changed = true;
+        if (upstream.status === 403 && !isModeration(403, errorWords(full).toLowerCase())) continue; // may be this key only
         break; // bad request, too large, outage: try the next provider
       }
 
@@ -636,27 +817,44 @@ async function chatCompletions(request, env, ctx, who) {
         "x-llm-attempted-fallbacks": String(attempt),
         "x-llm-key": slot.poolId != null ? `pool#${slot.poolId}` : "owner",
       };
-      save();
       if (body.stream) {
+        save();
         const clientWantsUsage = Boolean(body.stream_options?.include_usage) || Boolean(p.binding); // Workers AI: always sent
-        const stream = loggedStream(upstream.body, (usage) => {
-          log("OK", name, label, Date.now() - started, "  stream", usage, who, slot);
-          ctx.waitUntil(flushLogs(env));
-        }, !clientWantsUsage);
+        let saved;
+        ctx.waitUntil(new Promise((resolve) => { saved = resolve; })); // keeps the Worker alive to count a stream the client leaves
+        const stream = loggedStream(reader, first, {
+          idleMs: bodyTimeout(env), stripUsage: !clientWantsUsage, signal: request.signal,
+          onDone: (usage, end, outEstimate) => {
+            const cut = end === "timed out" || end === "connection lost";
+            let extra = "  stream";
+            if (!usage || end !== "done") { // no final count from the provider: estimate it
+              const prompt_tokens = usage?.prompt_tokens ?? estimateInputTokens(body);
+              const completion_tokens = Math.max(usage?.completion_tokens || 0, outEstimate);
+              usage = { prompt_tokens, completion_tokens, total_tokens: prompt_tokens + completion_tokens };
+              extra += "  estimated";
+            }
+            if (end === "cancelled") extra += "  stopped-by-client";
+            const error = `${name}: ${end} while streaming`;
+            log(cut ? "FAIL" : "OK", name, label, Date.now() - started, cut ? `${extra}  error=${error}` : extra, usage, who, cut ? { ...slot, error } : slot);
+            const share = cut ? noteOutage(name) : end === "done" && noteResponding(name);
+            saved(Promise.all([flushLogs(env), share && saveSharedState(env)]));
+          },
+        });
         return new Response(stream, {
           status: 200,
           headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", ...headers },
         });
       }
-      const data = await upstream.json();
-      if (name === "gemini") rememberSignatures(data?.choices?.[0]?.message);
+      if (noteResponding(name)) changed = true;
+      save();
+      if (name === "gemini") rememberSignatures(data.choices[0]?.message);
       log("OK", name, label, Date.now() - started, "", data.usage, who, slot);
       return json(200, data, headers);
     }
   }
   save();
   const fitting = chain.filter((p) => !tooLarge.includes(p));
-  if (fitting.every((p) => !providerState(p, env, pool).free.length)) return creditLimitResponse(fitting, env, pool);
+  if (fitting.every((p) => !providerState(p, env, pool, needed).free.length)) return creditLimitResponse(fitting, env, pool, needed);
   return openaiError(last.status >= 400 ? last.status : 502, `All providers failed. Last error: ${last.message}`);
 }
 
@@ -671,15 +869,25 @@ async function embeddings(request, env, who, ctx) {
   const keys = rotated("embed", slotsFor("gemini", env, await loadPool(env)).filter((s) => isAvailable(s.id))).slice(0, MAX_KEYS_PER_PROVIDER);
   if (!keys.length) return openaiError(429, "No Gemini key is available for embeddings right now (all out of quota or none set).", "credit_limit_exceeded");
   const label = `gemini/${EMBED.model}`;
-  let upstream, text, started, slot;
+  let upstream, text, data, started, slot;
   for (slot of keys) {
     started = Date.now();
-    upstream = await fetch(env.EMBED_URL || EMBED.url, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${slot.secret}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ dimensions: EMBED.dimensions, ...body, model: EMBED.model }),
-    });
-    text = await upstream.text();
+    const controller = new AbortController();
+    try {
+      upstream = await within(fetch(env.EMBED_URL || EMBED.url, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${slot.secret}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ dimensions: EMBED.dimensions, ...body, model: EMBED.model }),
+        signal: controller.signal,
+      }), attemptTimeout(env));
+      text = await within(upstream.text(), bodyTimeout(env));
+      if (upstream.ok) data = JSON.parse(text);
+    } catch (e) {
+      controller.abort();
+      const why = e.name === "AbortError" ? "timed out" : e instanceof SyntaxError ? "invalid answer (not JSON)" : e.message;
+      log("FAIL", "embed", label, Date.now() - started, `  error=gemini: ${why}`, undefined, who, { ...slot, error: why });
+      return openaiError(why === "timed out" ? 504 : 502, `Embedding failed: gemini: ${why}. Try again.`);
+    }
     if (upstream.ok) break;
     const reason = classify(upstream.status, text);
     log("FAIL", "embed", label, Date.now() - started, `  status=${upstream.status}  error=${text.replace(/\s+/g, " ").slice(0, 160)}`, undefined, who,
@@ -693,7 +901,6 @@ async function embeddings(request, env, who, ctx) {
     const message = reason ? `Embedding credit limit reached on gemini: ${REASON_TEXT[reason]}. Embeddings never switch provider (vectors from different models can't be mixed).` : `Embedding failed: gemini returned ${upstream.status}: ${text.slice(0, 300)}`;
     return json(reason ? 429 : upstream.status, { error: { message, type: reason ? "credit_limit_exceeded" : "proxy_error", code: String(upstream.status) } }, reason ? { "x-should-retry": "false" } : {});
   }
-  const data = JSON.parse(text);
   const n = Array.isArray(data.data) ? data.data.length : 0;
   const first = data.data?.[0]?.embedding;
   // base64 vectors (OpenAI SDK default) are 4-byte floats: dims = decoded bytes / 4
@@ -729,8 +936,8 @@ async function status(env) {
       keys: st.slots.length,
       keys_available: st.free.length,
       shared_keys: st.slots.filter((x) => x.poolId != null).length,
-      available: st.free.length > 0,
-      ...(!st.free.length && { reason: st.why, ...(Number.isFinite(st.until) && { back_in: human((st.until - now) / 1000) }) }),
+      available: st.free.length > 0 && !st.down,
+      ...((!st.free.length || st.down) && { reason: st.why, ...(Number.isFinite(st.until) && { back_in: human((st.until - now) / 1000) }) }),
       ...(q.requests != null && now < q.requestsResetAt && { requests_left: q.requests }),
       ...(q.tokens != null && now < q.tokensResetAt && { tokens_left_this_minute: q.tokens }),
     };
@@ -871,6 +1078,7 @@ function errorCategory(msg) {
   if (/per.?day|daily|\brpd\b|\btpd\b/.test(t)) return "daily limit reached";
   if (status === "402" || /credits|billing|payment/.test(t)) return "out of credits";
   if (status === "429" || /rate.?limit|quota|too many requests/.test(t)) return "rate limit hit";
+  if (status === "403" && /moderation|flagged/.test(t)) return "rejected the request";
   if (status === "503" || /high demand|overloaded|unavailable/.test(t)) return "busy right now";
   if (status === "401" || status === "403" || /invalid api key|unauthori[sz]ed/.test(t)) return "key rejected";
   if (/timed? ?out|timeout/.test(t)) return "timed out";
@@ -966,6 +1174,14 @@ async function handleLogsApi(request, env, url, path, ctx) {
     const found = await adminRevokeKey(env.LOGS_DB, Number(revokeKey[1]));
     return found ? json(200, { ok: true }, NO_STORE) : json(404, { error: "Key not found or already revoked" });
   }
+  const reset = path.match(/^\/logs\/api\/providers\/(\w+)\/reset$/);
+  if (reset && request.method === "POST") {
+    // Forget why a provider was skipped (e.g. after replacing its key), so the next request tries it.
+    if (!sameSite(request)) return json(403, { error: "Cross-site request refused" });
+    if (!Object.hasOwn(PROVIDERS, reset[1])) return json(404, { error: "Unknown provider" });
+    await resetProvider(env, reset[1]);
+    return json(200, { ok: true }, NO_STORE);
+  }
   if (path === "/logs/api/pool" && request.method === "GET") return json(200, await adminPool(env.LOGS_DB), NO_STORE);
   const poolToggle = path.match(/^\/logs\/api\/pool\/(\d+)$/);
   if (poolToggle && request.method === "POST") {
@@ -1014,6 +1230,11 @@ export default {
 };
 
 async function handleRequest(request, env, ctx) {
+  // Lets a request run to its end (and be logged and counted) even if the client disconnects while it waits.
+  const finishAnyway = (work) => {
+    ctx.waitUntil(work.then(() => flushLogs(env), () => flushLogs(env)));
+    return work;
+  };
   {
     const path = new URL(request.url).pathname.replace(/\/+$/, "");
     if (path === "/health") return json(200, { status: "ok" });
@@ -1029,7 +1250,7 @@ async function handleRequest(request, env, ctx) {
       const v = await viewer(request, env, ctx);
       return json(200, { logged_in: Boolean(v.user), email: v.user?.email ?? null, name: v.user?.name ?? null, admin: v.admin }, NO_STORE);
     }
-    if (path === "/api/provider-keys" || path.startsWith("/api/provider-keys/")) return handlePoolApi(request, env, path);
+    if (path === "/api/provider-keys" || path.startsWith("/api/provider-keys/")) return handlePoolApi(request, env, path, (slot) => clearSharedBlocks(env, [slot]));
     if (path.startsWith("/auth/") || path.startsWith("/api/")) return handleAccount(request, env, path);
 
     const who = await authenticate(request, env, ctx);
@@ -1051,9 +1272,7 @@ async function handleRequest(request, env, ctx) {
       if (env.LOGS_DB) ctx.waitUntil(flushTicks(env.LOGS_DB)); // other instances count this request at once
     }
     if (request.method === "POST" && (path === "/v1/embeddings" || path === "/embeddings")) {
-      const res = await embeddings(request, env, who, ctx);
-      ctx.waitUntil(flushLogs(env));
-      return res;
+      return finishAnyway(embeddings(request, env, who, ctx));
     }
     if (request.method === "GET" && (path === "/v1/models" || path === "/models")) {
       return json(200, {
@@ -1062,9 +1281,7 @@ async function handleRequest(request, env, ctx) {
       });
     }
     if (request.method === "POST" && (path === "/v1/chat/completions" || path === "/chat/completions")) {
-      const res = await chatCompletions(request, env, ctx, who);
-      ctx.waitUntil(flushLogs(env));
-      return res;
+      return finishAnyway(chatCompletions(request, env, ctx, who));
     }
     return openaiError(404, `No route for ${request.method} ${path}`, "invalid_request_error");
   }

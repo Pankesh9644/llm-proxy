@@ -143,7 +143,8 @@ async function poolSummary(db) {
   return results;
 }
 
-export async function handlePoolApi(request, env, path) {
+// unblock(slot): called when a key works again, so routing stops skipping it.
+export async function handlePoolApi(request, env, path, unblock) {
   const db = env.LOGS_DB;
   if (!db) return json(503, { error: "Database is not bound" });
   if (request.method === "POST" && !sameSite(request)) return json(403, { error: "Cross-site request refused" });
@@ -195,6 +196,7 @@ export async function handlePoolApi(request, env, path) {
       await db.prepare("UPDATE provider_keys SET status = ?, last_error = ?, last_error_at = ? WHERE id = ?")
         .bind(check.ok ? "active" : "invalid", check.ok ? null : check.message, check.ok ? null : Date.now(), id).run();
       invalidatePool();
+      if (check.ok) await unblock(`${row.provider}#${id}`);
       return json(check.ok ? 200 : 400, check.ok ? { ok: true, note: check.note || null } : { error: check.message });
     }
     invalidatePool();

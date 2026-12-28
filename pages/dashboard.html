@@ -106,7 +106,8 @@
   #limits-dlg button.primary, #shared-dlg button.primary { background: var(--accent, #6d5efc); border-color: transparent; color: #fff; }
   #pool td, #pool th { white-space: nowrap; }
   #pool td.err { white-space: normal; max-width: 320px; color: var(--muted); font-size: 12px; }
-  #pool button { font: inherit; font-size: 12px; padding: 3px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); cursor: pointer; }
+  .prov button { margin-top: 8px; }
+  #pool button, .prov button { font: inherit; font-size: 12px; padding: 3px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); cursor: pointer; }
   h2 .ico { vertical-align: -2px; margin-right: 2px; }
   .prov .name .pname { display: inline-flex; align-items: center; gap: 8px; }
   summary { cursor: pointer; color: var(--muted); }
@@ -318,6 +319,15 @@ function providers(s) {
     if (p.requests_left != null) bits.push(p.requests_left + " requests left");
     if (p.tokens_left_this_minute != null) bits.push(p.tokens_left_this_minute + " tokens left this minute");
     if (bits.length) card.append(el("div", { class: "detail" }, bits.join(" · ")));
+    if (p.key_set && (!p.available || p.keys_available < p.keys)) {
+      const b = el("button", { title: "Try it again now, for example after replacing its key" }, "Reset");
+      b.onclick = async () => {
+        const res = await fetch("/logs/api/providers/" + name + "/reset", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: "{}" });
+        if (!res.ok) alert("Could not reset the provider (" + res.status + ")");
+        load();
+      };
+      card.append(b);
+    }
     return card;
   }));
 }
