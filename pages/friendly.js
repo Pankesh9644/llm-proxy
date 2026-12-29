@@ -31,6 +31,20 @@ function errorText(msg) {
   return { why: status && !why.includes(status) ? `${why} (${status})` : why, detail: detail.slice(0, 160) };
 }
 
+// Models whose last test got no answer (no credits, a limit, no response), for /admin: { ollama: "no credits left" }.
+// A provider's pause ends by itself, so "available" alone doesn't mean it works again. An answered request after the
+// test does. Paused, broken and never set up providers are left out: /admin reports those by themselves.
+function unconfirmed(status, rows) {
+  const out = {}, h = status.health;
+  for (const [name, r] of Object.entries(h?.results || {})) {
+    const p = name === "embed" ? status.providers.gemini : status.providers[name];
+    const model = name === "embed" ? status.embeddings?.model : p?.model;
+    if (r.state !== "unknown" || r.broken_since || r.model !== model || !p?.key_set || !p.available) continue;
+    if (!rows.some((l) => l.level === "OK" && l.ts > h.at && String(l.provider).split("#")[0] === name)) out[name] = r.reason;
+  }
+  return out;
+}
+
 // Adds who made the request (Cloudflare Worker with user accounts) to answered/failed lines.
 function friendly(r) {
   const text = describe(r);

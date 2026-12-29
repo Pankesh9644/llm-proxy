@@ -342,7 +342,7 @@ function barPath(x, y, w, h, roundTop) {
 }
 
 // The strip on top: everything that needs attention now, or one line saying all is well.
-const seen = { status: null, users: null, pool: null };
+const seen = { status: null, users: null, pool: null, recent: [] };
 const modelOf = (s, n) => (n === "embed" ? s.embeddings?.model : s.providers[n]?.model);
 function alerts() {
   const { status: s, users: u, pool: p } = seen, out = [];
@@ -352,6 +352,8 @@ function alerts() {
   for (const [n, r] of Object.entries(s.health?.results || {})) if (r.broken_since && r.model === modelOf(s, n)) // not for an older model
     add("bad", `${nice(n)}: model ${r.model} stopped working`, `Since ${fmtTime(r.broken_since)}: ${r.reason}. Put another model in wrangler.toml.`);
   for (const [n, v] of Object.entries(s.providers)) if (v.key_set && !v.available) add("warn", `${nice(n)} is paused: ${v.reason}`, `Other providers answer meanwhile.${v.back_in ? ` It is tried again in ${v.back_in}.` : ""}`);
+  for (const [n, why] of Object.entries(unconfirmed(s, seen.recent))) add("warn", `${nice(n)} may not be working: ${why}`,
+    `Its last test (${fmtAgo(s.health.at)}) got no answer, and it has answered no request since. Other providers answer meanwhile. When you've fixed it, click Check models now.`);
   if (u?.shared?.tokens_day && u.shared.used_today >= u.shared.tokens_day) add("bad", "The shared daily cap is used up", "Every user except admins gets a 429 error until 00:00 UTC. You can raise the cap under Users.");
   const rejected = (p?.keys || []).filter((k) => k.status === "invalid" && !k.paused).length;
   if (rejected) add("warn", `${rejected} shared provider key${rejected === 1 ? " was" : "s were"} rejected`, "Not used until the user who added it fixes it. See Shared provider keys.");
@@ -375,12 +377,13 @@ $("health-now").onclick = async (e) => {
 };
 
 function providers(s) {
+  const unsure = unconfirmed(s, seen.recent);
   $("providers").replaceChildren(...Object.entries(s.providers).map(([name, p]) => {
     const card = el("div", { class: "prov" });
     const head = el("div", { class: "name" });
     const pname = el("span", { class: "pname" }); pname.innerHTML = providerBadge(name, 22); pname.append(nice(name)); head.append(pname);
     const h = s.health?.results?.[name]?.model === p.model ? s.health.results[name] : null; // not for an older model
-    const [badge, cls] = h?.broken_since ? ["not working", "b-FAIL"] : p.available ? ["available", "b-OK"] : p.key_set ? ["paused", "b-OUT"] : ["not set up", "b-OUT"];
+    const [badge, cls] = h?.broken_since ? ["not working", "b-FAIL"] : unsure[name] ? ["not sure", "b-OUT"] : p.available ? ["available", "b-OK"] : p.key_set ? ["paused", "b-OUT"] : ["not set up", "b-OUT"];
     head.append(el("span", { class: "badge " + cls }, badge));
     card.append(head, el("div", { class: "model" }, p.model || "—"));
     const dl = el("dl"), row = (k, v, bad) => dl.append(el("dt", {}, k), el("dd", bad ? { class: "bad" } : {}, v));
@@ -697,7 +700,7 @@ let lastHours = [];
 async function load() {
   try {
     const [s, sum, hourly, recent] = await Promise.all([api("/logs/api/status"), api("/logs/api/summary"), api("/logs/api/hourly?offset=" + -new Date().getTimezoneOffset()), api("/logs/api/rows?limit=500")]);
-    seen.status = s; alerts();
+    seen.status = s; seen.recent = recent.rows; alerts();
     api("/logs/api/users").then(users).catch(() => {});
     api("/logs/api/pool").then(pool).catch(() => {});
     tiles(sum.rows); lastHours = hourly.rows; chart(lastHours); providers(s); health(s); routing(s); summary(sum.rows); problems(recent.rows);
