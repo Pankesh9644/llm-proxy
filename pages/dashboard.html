@@ -20,14 +20,14 @@
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
   .topnav { padding: 10px 24px; background: var(--panel); border-bottom: 1px solid var(--line); }
-  header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; padding: 24px 24px 8px; max-width: 1288px; margin: 0 auto; }
+  header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; padding: 24px 24px 8px; }
   h1 { font-size: 20px; margin: 0; font-weight: 600; }
   .sub { color: var(--muted); font-size: 13px; }
   a { color: var(--info); text-decoration: none; }
   a:hover { text-decoration: underline; }
   .right { margin-left: auto; }
   /* minmax(0, 1fr): the column is never wider than the window; wide tables scroll inside .scroll-x instead of widening the page */
-  main { padding: 8px 24px 32px; max-width: 1288px; margin: 0 auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  main { padding: 8px 24px 32px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
   main > *, .two > * { min-width: 0; }
   .two > section { overflow-x: auto; }
   section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
